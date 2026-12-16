@@ -103,7 +103,7 @@ function communitySettings(C) {
   if ($('#cmb')) $('#cmb').onclick = async () => { try { const j = await api(`community/${C.id}/mod`, { body: { user: $('#cm').value } }); toast('Moderators: ' + j.mods.join(', ')); } catch (e) { toast(e.message); } };
   $('#cub').onclick = async () => { try { const j = await api(`community/${C.id}/mute`, { body: { user: $('#cu').value } }); toast(j.muted ? 'Muted in this community' : 'Unmuted'); } catch (e) { toast(e.message); } };
 }
-const leftNav = () => `<div class="card side"><a href="/trending" data-nav>🔥 All posts</a>${me ? '<a href="/feed" data-nav>🏠 My feed</a>' : ''}<a href="/communities" data-nav>🐝 Explore communities</a>${me ? `<a href="/@${me.name}/wallet" data-nav>👛 Wallet</a>` : ''}
+const leftNav = () => `<div class="card side"><a href="/trending" data-nav>🔥 All posts</a>${me ? '<a href="/feed" data-nav>🏠 My feed</a>' : ''}<a href="/waves" data-nav>🌊 Waves</a><a href="/communities" data-nav>🐝 Explore communities</a>${me ? `<a href="/@${me.name}/wallet" data-nav>👛 Wallet</a><a href="/bookmarks" data-nav>🔖 Bookmarks</a><a href="/drafts" data-nav>📝 Drafts</a>` : ''}
   ${me && me.subs.length ? `<h4>My communities</h4>${me.subs.map(c => `<a href="/c/${c.id}" data-nav><span class="dot" style="--h:${c.hue}"></span>${esc(c.title)}</a>`).join('')}` : ''}</div>`;
 const rewardsBox = () => `<div class="card side"><h3>How rewards work</h3><p>Upvote posts you love. For ${INFO.payoutDays} days, votes add to a post's payout. Then half goes to the author and half to the people who voted. Bigger Honey Power means stronger votes.</p>${me ? `<p class="dim">Your vote is worth about <b>${money(me.voteValue)}</b> now · voting power ${me.mana}%</p>` : '<a class="btn go" href="/login" data-nav>Join Honeycomb</a>'}</div>`;
 
@@ -149,7 +149,65 @@ async function postPage(author, permlink) {
   if ($('#del')) $('#del').onclick = async () => { if (!confirm('Delete this post?')) return; try { await api('post/' + P.id, { method: 'DELETE' }); toast('Deleted'); go('/@' + me.name); } catch (e) { toast(e.message); } };
   if ($('#mpin')) $('#mpin').onclick = async () => { await api(`community/${d.community.id}/pin`, { body: { post: P.id } }); postPage(author, permlink); };
   if ($('#mmute')) $('#mmute').onclick = async () => { await api(`community/${d.community.id}/mutepost`, { body: { post: P.id } }); postPage(author, permlink); };
+  postExtras(P, isComment);
   if (location.hash === '#comments') setTimeout(() => $('#comments').scrollIntoView(), 50);
+}
+// reading time, table of contents, bookmark and edit history (things hive.blog doesn't show)
+function postExtras(P, isComment) {
+  const box = $('.article > .md'); if (!box) return;
+  const mins = Math.max(1, Math.round((P.words || 0) / 230)), meta = $('.article .meta small.dim');
+  if (meta) { meta.insertAdjacentHTML('beforeend', `${isComment ? '' : ` · ${mins} min read`}${P.revisions ? ` · <button class="linkish" id="hist">edited ${P.revisions}×</button>` : ''}`); }
+  const hs = [...box.querySelectorAll('h1,h2,h3')]; hs.forEach((h, i) => { h.id = 'h-' + i + '-' + h.textContent.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40); });
+  if (!isComment && hs.length >= 3) box.insertAdjacentHTML('beforebegin', `<details class="toc card" open><summary>Contents</summary><ol>${hs.map(h => `<li class="l${h.tagName[1]}"><a href="#${h.id}">${esc(h.textContent)}</a></li>`).join('')}</ol></details>`);
+  $$('.toc a').forEach(a => a.onclick = e => { e.preventDefault(); document.getElementById(a.getAttribute('href').slice(1)).scrollIntoView({ behavior: 'smooth' }); });
+  const row = $('.pfoot .row'); if (row && me) { row.insertAdjacentHTML('afterbegin', `<button class="btn small ghost" id="bm" aria-pressed="${P.bookmarked}">${P.bookmarked ? '🔖 Saved' : '🔖 Save'}</button>`);
+    $('#bm').onclick = async () => { const j = await api(`post/${P.id}/bookmark`, { body: {} }); P.bookmarked = j.bookmarked; $('#bm').textContent = j.bookmarked ? '🔖 Saved' : '🔖 Save'; $('#bm').setAttribute('aria-pressed', j.bookmarked); toast(j.bookmarked ? 'Saved to your bookmarks' : 'Removed from bookmarks'); }; }
+  if ($('#hist')) $('#hist').onclick = () => history2(P);
+  // reading progress bar
+  if (!isComment) { let bar = $('#rprog'); if (!bar) { document.body.insertAdjacentHTML('beforeend', '<div id="rprog"></div>'); bar = $('#rprog'); }
+    const upd = () => { if (!document.contains(box)) { bar.style.width = 0; removeEventListener('scroll', upd); return; } const r = box.getBoundingClientRect(); bar.style.width = Math.max(0, Math.min(100, (innerHeight - r.top) / r.height * 100)) + '%'; };
+    addEventListener('scroll', upd, { passive: true }); upd(); }
+}
+function lineDiff(a, b) { // small line diff: which lines were removed and added between two versions
+  const A = a.split('\n'), B = b.split('\n'), n = A.length, m = B.length; if (n * m > 4e6) return B.map(x => ['=', x]);
+  const L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1)); for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0; while (i < n && j < m) { if (A[i] === B[j]) { out.push(['=', A[i]]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) out.push(['-', A[i++]]); else out.push(['+', B[j++]]); }
+  while (i < n) out.push(['-', A[i++]]); while (j < m) out.push(['+', B[j++]]); return out;
+}
+async function history2(P) {
+  const { versions: V } = await api(`post/${P.id}/history`); let k = V.length - 1;
+  const show = () => { const v = V[k], pv = V[k - 1];
+    $('#hv').innerHTML = `<p class="dim">${new Date(v.at).toLocaleString()}${v.current ? ' · current' : ''}</p>${pv ? `<div class="diff">${lineDiff((pv.title ? '# ' + pv.title + '\n' : '') + pv.body, (v.title ? '# ' + v.title + '\n' : '') + v.body).filter(d => d[0] !== '=' || d[1].trim()).map(([t, l]) => `<div class="d${t === '+' ? 'a' : t === '-' ? 'r' : ''}">${t === '=' ? '&nbsp;' : t} ${esc(l)}</div>`).join('')}</div>` : `<div class="md">${md(v.body)}</div>`}`;
+    $$('#hl button').forEach((b, i) => b.classList.toggle('on', i === k)); };
+  modal(`<h3>Edit history</h3><div class="row wrap" id="hl">${V.map((v, i) => `<button class="btn small ghost">${i === 0 ? 'Original' : v.current ? 'Current' : 'Edit ' + i}</button>`).join('')}</div><div id="hv" class="hv"></div><div class="row"><button class="btn" id="hx">Close</button></div>`);
+  $$('#hl button').forEach((b, i) => b.onclick = () => { k = i; show(); }); $('#hx').onclick = closeModal; show();
+}
+// ---------- waves: short posts, like Ecency waves / threads ----------
+async function waves() {
+  $('#view').innerHTML = `<div class="layout"><aside class="left">${leftNav()}</aside><section><h1 class="ftitle">Waves</h1><p class="dim">Short posts up to 500 characters. They earn rewards from votes like any post.</p>
+    ${me ? `<form class="card wavebox" id="wf"><textarea id="wt" rows="3" maxlength="500" placeholder="What's happening? Use #tags and @mentions"></textarea><div class="row between"><small class="dim" id="wc">500</small><button class="btn go small">Post wave</button></div></form>` : `<div class="card"><a href="/login" data-nav>Log in</a> to post a wave.</div>`}
+    <div id="list"><p class="dim pad">Loading…</p></div><button class="btn ghost" id="more" hidden>Load more</button></section><aside class="right">${rewardsBox()}</aside></div>`;
+  if ($('#wf')) { $('#wt').oninput = () => { $('#wc').textContent = 500 - $('#wt').value.length; };
+    $('#wf').onsubmit = async e => { e.preventDefault(); const t = $('#wt').value.trim(); if (!t) return; try { await api('post', { body: { wave: true, body: t } }); toast('Wave posted'); refreshMe(); waves(); } catch (er) { toast(er.message); } }; }
+  let off = 0, all = []; const load = async () => { const r = await api('feed/waves?offset=' + off); all = all.concat(r.posts); off += r.posts.length;
+    const html = r.posts.map(waveCard).join(''); if (off === r.posts.length) $('#list').innerHTML = html || '<div class="card empty">No waves yet. Be the first!</div>'; else $('#list').insertAdjacentHTML('beforeend', html);
+    bindVotes($('#list'), all, null); $('#more').hidden = !r.more; };
+  $('#more').onclick = load; load();
+}
+function waveCard(p) {
+  return `<article class="card post wave" data-card="${p.id}"><div class="meta">${av(p.author, p.authorHue, p.authorAvatar, 'sm')}${userLink(p.author, p.authorRep)} · <a class="dim" href="${postUrl(p)}" data-nav>${ago(p.created)}</a></div>
+    <div class="md">${md(p.body || p.excerpt)}</div><div class="foot">${voteBar(p)}<a class="dim" href="${postUrl(p)}#comments" data-nav>💬 ${p.replies}</a></div></article>`;
+}
+async function bookmarks() {
+  if (need()) return; const { posts } = await api('bookmarks');
+  $('#view').innerHTML = `<div class="layout"><aside class="left">${leftNav()}</aside><section><h1 class="ftitle">Bookmarks</h1><div id="list">${posts.map(p => p.wave ? waveCard(p) : card(p)).join('') || '<div class="card empty">Nothing saved yet. Press 🔖 Save on any post to keep it here.</div>'}</div></section><aside class="right"></aside></div>`;
+  bindVotes($('#list'), posts, null);
+}
+async function drafts() {
+  if (need()) return; const { drafts: D } = await api('drafts');
+  $('#view').innerHTML = `<div class="narrow"><div class="row between"><h1>Drafts</h1><a class="btn go" href="/write" data-nav>New post</a></div><p class="dim">Drafts are saved to your account, so you can pick them up on any device. Scheduled posts publish on their own.</p>
+    <div class="card">${D.map(d => `<div class="hrow"><span><a href="/write?draft=${d.id}" data-nav><b>${esc(d.title || 'Untitled')}</b></a><br><small class="dim">${d.at ? `⏰ Publishes ${new Date(d.at).toLocaleString()} (${until(d.at)})` : 'Edited ' + ago(d.updated)}${d.error ? ` · <span class="err">${esc(d.error)}</span>` : ''}</small></span><button class="btn small ghost" data-ddel="${d.id}">Delete</button></div>`).join('') || '<p class="dim">No drafts yet.</p>'}</div></div>`;
+  $$('[data-ddel]').forEach(b => b.onclick = async () => { if (!confirm('Delete this draft?')) return; await api('drafts/' + b.dataset.ddel, { method: 'DELETE' }); drafts(); });
 }
 const replyBox = (pid, text = '', editing) => `<form class="reply" id="rf-${pid}"><textarea rows="${editing ? 5 : 3}" maxlength="60000" placeholder="Write a comment (Markdown works)">${esc(text)}</textarea><div class="prev md" hidden></div>
   <div class="row"><button class="btn small go">${editing ? 'Save' : 'Comment'}</button><button type="button" class="btn small ghost" data-prev>Preview</button>${pid && text !== undefined && (editing || document.getElementById('rb-' + pid)) ? '<button type="button" class="btn small ghost" data-cancel>Cancel</button>' : ''}</div></form>`;
@@ -165,27 +223,46 @@ async function write() {
   const qs = new URLSearchParams(location.search), editId = qs.get('edit');
   let draft = JSON.parse(localStorage.getItem('hc_draft') || '{}'), P = null;
   if (editId) { P = (await api('post/' + editId)).post; draft = { title: P.title, body: P.body, tags: P.tags.join(' '), community: P.community }; }
+  let draftId = qs.get('draft'); if (draftId && !P) { const d = (await api('drafts')).drafts.find(x => x.id === draftId); if (d) draft = d; else draftId = null; }
   const comms = (await api('communities')).communities.filter(c => c.subscribed || c.id === (qs.get('community') || draft.community));
   $('#view').innerHTML = `<div class="editor"><div class="ecol"><h1>${P ? 'Edit post' : 'Write a post'}</h1>
     <input id="et" type="text" maxlength="255" placeholder="Title" value="${esc(draft.title || '')}">
     <div class="tb">${[['B', '**', '**', 'Bold'], ['I', '*', '*', 'Italic'], ['H', '## ', '', 'Heading'], ['❝', '> ', '', 'Quote'], ['•', '- ', '', 'List'], ['🔗', '[', '](https://)', 'Link'], ['🖼', '![](', ')', 'Image URL'], ['</>', '```\n', '\n```', 'Code'], ['—', '\n---\n', '', 'Divider']].map(([l, a, z, t]) => `<button type="button" data-a="${esc(a)}" data-z="${esc(z)}" title="${t}">${l}</button>`).join('')}<span class="dim">Markdown · paste image links · YouTube links embed</span></div>
+    <div class="tb2"><button type="button" class="btn small ghost" id="eup">📷 Upload image</button><small class="dim">or paste / drop images into the text</small></div>
     <textarea id="eb" rows="18" maxlength="60000" placeholder="Tell your story…">${esc(draft.body || '')}</textarea>
     <input id="eg" type="text" placeholder="Tags (up to 10, separated by spaces), e.g. photography travel" value="${esc(draft.tags || '')}">
     <div class="row">${P ? '' : `<label class="lab">Post in <select id="ec"><option value="">My blog</option>${comms.map(c => `<option value="${c.id}" ${(qs.get('community') || draft.community) === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label>
       <label class="lab">Rewards <select id="ep"><option value="50">50% Honey Dollars / 50% Honey Power</option><option value="100">100% Honey Power</option><option value="decline">Decline payout</option></select></label>`}</div>
     ${P ? '' : `<details class="bensbox"><summary>Beneficiaries <small class="dim">share part of your author reward</small></summary><div id="bl"></div><button type="button" class="btn small ghost" id="badd">+ Add beneficiary</button></details>`}
-    <div class="row"><button class="btn go" id="epub">${P ? 'Save changes' : 'Publish'}</button>${P ? '' : '<button class="btn ghost" id="eclear">Clear draft</button>'}<span class="dim" id="esaved"></span></div></div>
+    <div class="row wrap"><button class="btn go" id="epub">${P ? 'Save changes' : 'Publish'}</button>${P ? '' : `<button class="btn" id="esave">Save draft</button><button class="btn" id="esch">${draft.at ? '⏰ ' + new Date(draft.at).toLocaleString() : '⏰ Schedule'}</button><button class="btn ghost" id="eclear">Clear</button>`}<span class="dim" id="esaved"></span></div>
+    <input type="file" id="eimg" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden></div>
     <div class="ecol"><h3 class="dim">Preview</h3><div class="card preview"><h1 id="pt"></h1><div class="md" id="pb"></div></div></div></div>`;
   const prev = () => { $('#pt').textContent = $('#et').value; $('#pb').innerHTML = md($('#eb').value); if (!P) { localStorage.setItem('hc_draft', JSON.stringify({ title: $('#et').value, body: $('#eb').value, tags: $('#eg').value, community: $('#ec').value })); $('#esaved').textContent = 'Draft saved'; } };
   ['#et', '#eb', '#eg'].forEach(s => $(s).oninput = prev); if ($('#ec')) $('#ec').onchange = prev; prev();
   $$('.tb [data-a]').forEach(b => b.onclick = () => { const t = $('#eb'), s = t.selectionStart, e = t.selectionEnd, sel = t.value.slice(s, e); t.setRangeText(b.dataset.a + sel + b.dataset.z, s, e, 'end'); t.focus(); prev(); });
   const addBen = (a = '', pct = 10) => { $('#bl').insertAdjacentHTML('beforeend', `<div class="row ben"><input placeholder="account" value="${esc(a)}" class="ba"><input type="number" min="1" max="100" value="${pct}" class="bp" style="width:90px"> %<button type="button" class="linkish" onclick="this.parentElement.remove()">Remove</button></div>`); };
   if ($('#badd')) $('#badd').onclick = () => addBen();
+  if (draft.beneficiaries && draft.beneficiaries.length) draft.beneficiaries.forEach(x => addBen(x.account, x.pct)); if ($('#ep') && draft.payout) $('#ep').value = draft.payout;
+  // images: upload button, paste and drag-and-drop all upload and insert Markdown
+  const upImgs = async files => { for (const f of [...files].filter(x => /^image\//.test(x.type))) { const t = $('#eb'), mark = `![Uploading ${f.name || 'image'}…]()`; t.setRangeText(mark + '\n', t.selectionStart, t.selectionEnd, 'end'); prev();
+      try { const r = await fetch('/api/image', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': f.type }, body: f }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Upload failed'); t.value = t.value.replace(mark, `![${(f.name || 'image').replace(/\.\w+$/, '').replace(/[\[\]]/g, '')}](${j.url})`); }
+      catch (e) { t.value = t.value.replace(mark + '\n', ''); toast(e.message); } prev(); } };
+  $('#eup').onclick = () => $('#eimg').click(); $('#eimg').onchange = e => { upImgs(e.target.files); e.target.value = ''; };
+  $('#eb').addEventListener('paste', e => { const fs2 = [...(e.clipboardData || {}).files || []]; if (fs2.length) { e.preventDefault(); upImgs(fs2); } });
+  $('#eb').addEventListener('dragover', e => { e.preventDefault(); $('#eb').classList.add('drop'); }); $('#eb').addEventListener('dragleave', () => $('#eb').classList.remove('drop'));
+  $('#eb').addEventListener('drop', e => { $('#eb').classList.remove('drop'); if (e.dataTransfer.files.length) { e.preventDefault(); upImgs(e.dataTransfer.files); } });
+  const fields = () => ({ id: draftId || undefined, title: $('#et').value, body: $('#eb').value, tags: $('#eg').value, community: $('#ec') ? $('#ec').value : '', payout: $('#ep') ? $('#ep').value : '50', beneficiaries: $$('.ben').map(r => ({ account: r.querySelector('.ba').value, pct: +r.querySelector('.bp').value })) });
+  const saveDraft = async at => { const j = await api('drafts', { body: { ...fields(), at } }); draftId = j.draft.id; history.replaceState(null, '', '/write?draft=' + draftId); localStorage.removeItem('hc_draft'); return j.draft; };
+  if ($('#esave')) $('#esave').onclick = async () => { try { await saveDraft(); toast('Draft saved to your account'); $('#esaved').textContent = 'Saved ' + new Date().toLocaleTimeString(); } catch (e) { toast(e.message); } };
+  if ($('#esch')) $('#esch').onclick = () => { const d0 = new Date(draft.at || Date.now() + 3600e3), loc = new Date(d0 - d0.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+    modal(`<h3>Schedule this post</h3><p class="dim">It publishes on its own at this time (your local time), with your current settings.</p><input type="datetime-local" id="sat" value="${loc}"><div class="row"><button class="btn go" id="sok">Schedule</button>${draft.at ? '<button class="btn ghost" id="sun">Unschedule</button>' : ''}<button class="btn ghost" id="sx">Cancel</button></div>`);
+    $('#sx').onclick = closeModal; if ($('#sun')) $('#sun').onclick = async () => { const d = await saveDraft(); draft.at = d.at; closeModal(); $('#esch').textContent = '⏰ Schedule'; toast('No longer scheduled; kept as a draft'); };
+    $('#sok').onclick = async () => { try { const d = await saveDraft(new Date($('#sat').value).toISOString()); draft.at = d.at; closeModal(); toast('Scheduled for ' + new Date(d.at).toLocaleString()); go('/drafts'); } catch (e) { toast(e.message); } }; };
   if ($('#eclear')) $('#eclear').onclick = () => { if (!confirm('Clear this draft?')) return; localStorage.removeItem('hc_draft'); write(); };
   $('#epub').onclick = async () => {
     const body = { title: $('#et').value, body: $('#eb').value, tags: $('#eg').value };
     try { let j; if (P) j = await api('post/' + P.id, { method: 'PATCH', body }); else j = await api('post', { body: { ...body, community: $('#ec').value, payout: $('#ep').value, beneficiaries: $$('.ben').map(r => ({ account: r.querySelector('.ba').value, pct: +r.querySelector('.bp').value })).filter(x => x.account) } });
-      if (!P) localStorage.removeItem('hc_draft'); toast(P ? 'Saved' : 'Published! Votes add to its payout for ' + INFO.payoutDays + ' days.'); go(postUrl(j.post)); } catch (e) { toast(e.message); }
+      if (!P) { localStorage.removeItem('hc_draft'); if (draftId) api('drafts/' + draftId, { method: 'DELETE' }).catch(() => {}); } toast(P ? 'Saved' : 'Published! Votes add to its payout for ' + INFO.payoutDays + ' days.'); go(postUrl(j.post)); } catch (e) { toast(e.message); }
   };
 }
 
@@ -262,7 +339,7 @@ async function communities() {
 async function tags() { const { tags: t } = await api('tags'); $('#view').innerHTML = `<div class="narrow"><h1>Tags</h1><div class="card"><table class="tt"><thead><tr><th>Tag</th><th>Posts</th><th>Pending payouts</th></tr></thead><tbody>${t.map(x => `<tr><td><a href="/trending/${x.tag}" data-nav>#${esc(x.tag)}</a></td><td>${x.posts}</td><td>${money(x.payout)}</td></tr>`).join('')}</tbody></table></div></div>`; }
 async function notifications() {
   if (need()) return; const { notes } = await api('notifications'); me.unread = 0; header();
-  const txt = n => ({ vote: `upvoted your post (${n.pct}%)`, reply: 'replied to you', mention: 'mentioned you', follow: 'started following you', reblog: 'reblogged your post', newpost: 'published a new post', transfer: `sent you ${amt(n.amount)} ${n.asset}`, payout: `Your post paid out ${amt(n.amount)}` }[n.type] || n.type);
+  const txt = n => ({ vote: `upvoted your post (${n.pct}%)`, reply: 'replied to you', mention: 'mentioned you', follow: 'started following you', reblog: 'reblogged your post', newpost: 'published a new post', transfer: `sent you ${amt(n.amount)} ${n.asset}`, payout: `Your post paid out ${amt(n.amount)}`, schedule: n.text }[n.type] || n.type);
   $('#view').innerHTML = `<div class="narrow"><h1>Notifications</h1><div class="card">${notes.map(n => `<div class="hrow ${n.read ? '' : 'unread'}"><span>${n.from ? userLink(n.from) + ' ' : ''}${txt(n)}${n.title ? ` · <a href="#" data-goto="${n.link}">${esc(n.title)}</a>` : ''}</span><small class="dim">${ago(n.at)}</small></div>`).join('') || '<p class="dim">No notifications yet.</p>'}</div></div>`;
   $$('[data-goto]').forEach(a => a.onclick = async e => { e.preventDefault(); const { post } = await api('post/' + a.dataset.goto); go(postUrl(post)); });
 }
@@ -308,7 +385,8 @@ function header() {
   $('#right').innerHTML = me ? `<a class="btn go small" href="/write" data-nav>✍️ Write</a><a class="bell" href="/notifications" data-nav aria-label="Notifications">🔔${me.unread ? `<b>${me.unread}</b>` : ''}</a>
     <button class="mebtn" id="mb" aria-label="Account menu">${av(me.name, me.hue, me.avatar, 'sm')}</button>` : `<a class="btn ghost small" href="/login" data-nav>Log in</a><a class="btn go small" href="/login" data-nav>Sign up</a>`;
   if ($('#mb')) $('#mb').onclick = e => { e.stopPropagation(); if ($('.menu')) return $('.menu').remove();
-    document.body.insertAdjacentHTML('beforeend', `<div class="menu"><div class="mhead"><b>@${esc(me.name)}</b><small>Rep ${me.rep} · VP ${me.mana}% · RC ${me.rc}%</small></div><a href="/@${me.name}" data-nav>My blog</a><a href="/feed" data-nav>My feed</a><a href="/@${me.name}/wallet" data-nav>Wallet</a><a href="/notifications" data-nav>Notifications</a><button id="lo">Log out</button></div>`);
+    document.body.insertAdjacentHTML('beforeend', `<div class="menu"><div class="mhead"><b>@${esc(me.name)}</b><small>Rep ${me.rep} · VP ${me.mana}% · RC ${me.rc}%</small></div><a href="/@${me.name}" data-nav>My blog</a><a href="/feed" data-nav>My feed</a><a href="/@${me.name}/wallet" data-nav>Wallet</a><a href="/bookmarks" data-nav>Bookmarks</a><a href="/drafts" data-nav>Drafts</a><a href="/notifications" data-nav>Notifications</a><button id="thm">${document.documentElement.classList.contains('dark') ? '☀️ Light mode' : '🌙 Dark mode'}</button><button id="lo">Log out</button></div>`);
+    $('#thm').onclick = () => { const d = document.documentElement.classList.toggle('dark'); try { localStorage.setItem('hc_theme', d ? 'dark' : 'light'); } catch (_) {} $('.menu')?.remove(); };
     $('#lo').onclick = async () => { try { await api('logout', { body: {} }); } catch (_) {} token = ''; localStorage.removeItem('hc_token'); me = null; header(); go('/'); }; };
 }
 document.addEventListener('click', e => { if (!e.target.closest('.menu,#mb')) $('.menu')?.remove(); if (!e.target.closest('.pop,[data-up],[data-down]')) $('.pop')?.remove(); });
@@ -326,7 +404,7 @@ function route() {
     (m = p.match(/^\/@([a-z0-9-]+)\/(wallet|posts|comments|replies|followers|following|communities)$/)) ? () => profile(m[1], m[2]) :
     (m = p.match(/^\/@([a-z0-9-]+)\/([\w-]+)$/)) ? () => postPage(m[1], m[2]) :
     (m = p.match(/^\/@([a-z0-9-]+)$/)) ? () => profile(m[1]) :
-    ({ '/write': write, '/communities': communities, '/tags': tags, '/witnesses': witnesses, '/proposals': proposals, '/notifications': notifications, '/search': search, '/login': login })[p] || (() => { $('#view').innerHTML = '<div class="card empty">Page not found. <a href="/" data-nav>Go home</a></div>'; });
+    ({ '/waves': waves, '/bookmarks': bookmarks, '/drafts': drafts, '/write': write, '/communities': communities, '/tags': tags, '/witnesses': witnesses, '/proposals': proposals, '/notifications': notifications, '/search': search, '/login': login })[p] || (() => { $('#view').innerHTML = '<div class="card empty">Page not found. <a href="/" data-nav>Go home</a></div>'; });
   Promise.resolve().then(page).catch(e => { $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; });
   if (!location.hash) scrollTo(0, 0);
 }

@@ -12,7 +12,7 @@ const DAY = 864e5, PAYOUT_MS = +(process.env.PAYOUT_DAYS || 7) * DAY, MANA_REGEN
 const VALUE = +(process.env.RSHARE_VALUE || 0.004);   // Honey Dollars paid per reward share
 const START_POWER = +(process.env.START_POWER || 50); // new accounts get some Honey Power so their votes count
 const SAVINGS_APR = 0.15, SAVINGS_WAIT = 3 * DAY;
-fs.mkdirSync(DATA_DIR, { recursive: true });
+fs.mkdirSync(DATA_DIR, { recursive: true }); const IMG_DIR = path.join(DATA_DIR, 'img'); fs.mkdirSync(IMG_DIR, { recursive: true });
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 let db = { users: {}, sessions: {}, posts: {}, communities: {}, transfers: [], seq: 0, witnesses: {}, proposals: {}, fund: 5000 };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (_) {}
@@ -65,7 +65,7 @@ function postPub(p, me, full) {
     body: full ? p.body : undefined, excerpt: excerpt(p.body), image: firstImage(p.body), tags: p.tags || [], community: p.community || null, communityTitle: p.community && db.communities[p.community] ? db.communities[p.community].title : null,
     created: p.created, edited: p.edited || null, payout: r3(payoutOf(p)), payoutAt: p.created + PAYOUT_MS, paid: p.paid ? { author: p.paid.author, curators: p.paid.curators, total: p.paid.total } : null, payoutType: p.payout || '50',
     votes: up.length, downvotes: down.length, myVote: my ? Math.round(my.weight * 100) : 0, replies: countReplies(p.id), reblogs: (p.reblogs || []).length, reblogged: !!(me && (p.reblogs || []).includes(me.name)),
-    pinned: !!p.pinned, muted: !!p.muted, promoted: r3(p.promoted || 0), beneficiaries: p.bens || [], deleted: !!p.deleted, depth: p.depth || 0,
+    pinned: !!p.pinned, muted: !!p.muted, wave: !!p.wave, revisions: (p.revs || []).length, bookmarked: !!(me && (me.bookmarks || []).includes(p.id)), words: String(p.body || '').split(/\s+/).filter(Boolean).length, promoted: r3(p.promoted || 0), beneficiaries: p.bens || [], deleted: !!p.deleted, depth: p.depth || 0,
     voters: full ? (p.votes || []).slice().sort((x, y) => Math.abs(y.rs) - Math.abs(x.rs)).slice(0, 50).map(v => ({ voter: v.voter, pct: Math.round(v.weight * 100), value: r3(v.rs * VALUE) })) : undefined };
 }
 function score(p, kind) {
@@ -114,6 +114,16 @@ function payouts() {
   if (changed) save();
 }
 setInterval(payouts, 60e3);
+function publishScheduled() { // scheduled drafts go live when their time comes
+  for (const d of Object.values(db.drafts || {})) if (d.at && d.at <= Date.now()) {
+    const u = db.users[d.owner]; if (!u) { delete db.drafts[d.id]; continue; }
+    const r = createPost(u, d);
+    if (r.error) { d.at = undefined; d.error = r.error; notify(u.name, { type: 'schedule', text: 'Your scheduled post could not be published: ' + r.error }); }
+    else { delete db.drafts[d.id]; notify(u.name, { type: 'schedule', post: r.post.id, text: 'Your scheduled post is live.' }); }
+    save();
+  }
+}
+setInterval(() => { try { publishScheduled(); } catch (e) { console.error(e); } }, 20e3);
 const propVotes = pr => Object.values(db.users).filter(u => (u.propVotes || []).includes(pr.id)).reduce((n, u) => n + (u.power || 0), 0);
 const witnessVotes = w => Object.values(db.users).filter(u => (u.witVotes || []).includes(w)).reduce((n, u) => n + (u.power || 0), 0);
 if (!Object.values(db.proposals).some(p => p.isReturn)) { db.proposals['p0'] = { id: 'p0', title: 'Return proposal (votes for this one set the funding line)', receiver: 'treasury', daily: 0, start: 0, end: 9e15, creator: 'system', isReturn: true, created: Date.now() }; }
@@ -137,7 +147,7 @@ if (process.env.SEED_DEMO && !Object.values(db.users).some(u => u.demo)) {
   save();
 }
 
-db.witnesses = db.witnesses || {}; db.proposals = db.proposals || {};
+db.witnesses = db.witnesses || {}; db.proposals = db.proposals || {}; db.drafts = db.drafts || {};
 if (process.env.SEED_DEMO && !Object.keys(db.witnesses).length) { for (const [w, url] of [['demo-bee', 'Demo witness: runs a node for the community'], ['demo-maker', 'Demo witness: backup node in Europe']]) if (db.users[w]) db.witnesses[w] = { name: w, url, created: Date.now(), demo: true, missed: 0 }; save(); }
 // ---------- http ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.xml': 'application/xml' };
@@ -148,8 +158,33 @@ const rate = new Map(); const limited = (key, max, ms) => { const a = (rate.get(
 const meOut = u => ({ name: u.name, display: u.display || u.name, hue: u.hue, avatar: u.avatar || '', rep: Math.floor(rep(u)), mana: Math.round(mana(u) * 1000) / 10, dmana: Math.round(mana(u, 'down') * 1000) / 10,
   power: r3(u.power || 0), honey: r3(u.honey || 0), dollars: r3(u.dollars || 0), unread: (u.notes || []).filter(n => !n.read).length, subs: Object.values(db.communities).filter(c => c.subs.includes(u.name)).map(c => ({ id: c.id, title: c.title, hue: c.hue })),
   voteValue: r3(effPower(u) * mana(u) * 0.02 * 50 * VALUE), rc: rcPct(u) });
+function createPost(me, b) { // used by the editor, waves and scheduled drafts
+  if (!hasRc(me, b.parent || b.wave ? 'comment' : 'post')) return { code: 400, error: `Not enough Resource Credits (${rcPct(me)}%). They recharge over 5 days; more Honey Power gives more.` };
+  const body0 = clean(b.body, 60000); if (body0.length < 2) return { code: 400, error: 'Write something first.' };
+  if (b.parent) {
+    const par = db.posts[b.parent]; if (!par || par.deleted) return { code: 404, error: 'That post is gone.' };
+    const root = rootOf(par); if (root.community && db.communities[root.community] && (db.communities[root.community].muted || []).includes(me.name)) return { code: 403, error: 'You are muted in this community.' };
+    const c = { id: id(7), author: me.name, permlink: 're-' + par.author + '-' + Date.now().toString(36), body: body0, parent: par.id, depth: Math.min(8, (par.depth || 0) + 1), created: Date.now(), votes: [], payout: '50' };
+    db.posts[c.id] = c; useRc(me, 'comment'); if (par.author !== me.name) notify(par.author, { type: 'reply', from: me.name, post: c.id }); mentions(body0, me.name, c.id); save();
+    return { post: c };
+  }
+  if (b.wave) { if (body0.length > 500) return { code: 400, error: 'Waves are short: 500 characters at most.' };
+    const tagsW = [...new Set(String(body0).match(/#[a-z0-9-]{2,24}/gi) || [])].map(t => t.slice(1).toLowerCase()).filter(tagOk).slice(0, 5);
+    const w = { id: id(7), author: me.name, bens: [], permlink: 'wave-' + Date.now().toString(36) + id(2).toLowerCase(), title: excerpt(body0, 70) || 'Wave', body: body0, tags: ['waves', ...tagsW.filter(t => t !== 'waves')], community: null, created: Date.now(), votes: [], depth: 0, payout: '50', wave: true };
+    db.posts[w.id] = w; useRc(me, 'comment'); mentions(body0, me.name, w.id); save(); return { post: w }; }
+  const title = clean(b.title, 255); if (title.length < 3) return { code: 400, error: 'Give your post a title.' };
+  const tags = [...new Set((Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[\s,]+/)).map(t => String(t).toLowerCase().replace(/^#/, '')).filter(tagOk))].slice(0, 10);
+  const community = b.community && db.communities[b.community] ? b.community : null;
+  if (community && (db.communities[community].muted || []).includes(me.name)) return { code: 403, error: 'You are muted in this community.' };
+  const bens = (Array.isArray(b.beneficiaries) ? b.beneficiaries : []).map(x => ({ account: clean(x.account, 16).toLowerCase().replace(/^@/, ''), pct: Math.round(+x.pct || 0) })).filter(x => db.users[x.account] && x.account !== me.name && x.pct >= 1).slice(0, 8);
+  if (bens.reduce((n, x) => n + x.pct, 0) > 100) return { code: 400, error: 'Beneficiaries can share at most 100% of the author reward.' };
+  const x = { id: id(7), author: me.name, bens, permlink: slugify(title) + '-' + id(3).toLowerCase(), title, body: body0, tags: tags.length ? tags : ['blog'], community, created: Date.now(), votes: [], depth: 0, payout: ['50', '100', 'decline'].includes(b.payout) ? b.payout : '50' };
+  db.posts[x.id] = x; useRc(me, 'post'); mentions(body0, me.name, x.id);
+  for (const u of Object.values(db.users)) if ((u.follows || []).includes(me.name) && u.name !== me.name && (u.notify || 'on') === 'on') notify(u.name, { type: 'newpost', from: me.name, post: x.id });
+  save(); return { post: x };
+}
 function feedList(kind, opts, me) {
-  let list = Object.values(db.posts).filter(p => !p.parent && !p.deleted);
+  let list = Object.values(db.posts).filter(p => !p.parent && !p.deleted && (kind === 'waves' ? p.wave : !p.wave));
   if (opts.tag) list = list.filter(p => (p.tags || []).includes(opts.tag));
   if (opts.community) list = list.filter(p => p.community === opts.community && (!p.muted || (me && (db.communities[p.community].mods || []).includes(me.name))));
   else list = list.filter(p => !p.muted);
@@ -170,7 +205,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (p.startsWith('/api/')) {
       payouts();
-      const me = userOf(req), b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ? await body(req) : {};
+      const me = userOf(req), b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && p !== '/api/image' ? await body(req) : {};
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : p.match(re)); let m;
       const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0];
       if (M('GET', '/api/info')) return send(res, 200, { payoutDays: PAYOUT_MS / DAY, value: VALUE, startPower: START_POWER, savingsApr: SAVINGS_APR, powerDownWeeks: POWER_DOWN_WEEKS });
@@ -186,7 +221,7 @@ const server = http.createServer(async (req, res) => {
         const tok = id(24); db.sessions[tok] = name; save(); return send(res, 200, { token: tok, me: meOut(db.users[name]) });
       }
       // ----- public reads
-      if (M('GET', /^\/api\/feed\/(trending|hot|created|payout|feed|promoted)$/)) {
+      if (M('GET', /^\/api\/feed\/(trending|hot|created|payout|feed|promoted|waves)$/)) {
         const kind = p.split('/').pop(); if (kind === 'feed' && !me) return send(res, 401, { error: 'Log in to see your feed.' });
         const tag = clean(url.searchParams.get('tag'), 24).toLowerCase(), community = url.searchParams.get('community'), off = Math.max(0, +url.searchParams.get('offset') || 0);
         if (community && !db.communities[community]) return send(res, 404, { error: 'Community not found' });
@@ -255,6 +290,10 @@ const server = http.createServer(async (req, res) => {
           communities: Object.values(db.communities).filter(c => hit(`${c.title} ${c.about}`.toLowerCase())).slice(0, 10).map(c => ({ id: c.id, title: c.title, hue: c.hue, subs: c.subs.length })) });
       }
 
+      if ((m = M('GET', /^\/api\/post\/([\w-]+)\/history$/))) { // every earlier version of a post, like Hive's edit history
+        const x = db.posts[m[1]]; if (!x || x.deleted) return send(res, 404, { error: 'Post not found' });
+        return send(res, 200, { versions: [...(x.revs || []), { at: x.edited || x.created, title: x.title, body: x.body, current: true }] });
+      }
       if (!me) return send(res, 401, { error: 'Please log in.' });
       if (M('GET', '/api/me')) return send(res, 200, meOut(me));
       if (M('POST', '/api/logout')) { delete db.sessions[(req.headers.authorization || '').slice(7)]; save(); return send(res, 200, { ok: true }); }
@@ -265,29 +304,39 @@ const server = http.createServer(async (req, res) => {
       }
       // ----- write
       if (M('POST', '/api/post')) {
-        if (!hasRc(me, b.parent ? 'comment' : 'post')) return send(res, 400, { error: `Not enough Resource Credits (${rcPct(me)}%). They recharge over 5 days; more Honey Power gives more.` });
-        if (limited('post:' + me.name, b.parent ? 20 : 6, 10 * 60e3)) return send(res, 429, { error: b.parent ? 'You are commenting very fast. Take a short break.' : 'You can publish up to 6 posts every 10 minutes.' });
-        const body0 = clean(b.body, 60000); if (body0.length < 2) return send(res, 400, { error: 'Write something first.' });
-        if (b.parent) {
-          const par = db.posts[b.parent]; if (!par || par.deleted) return send(res, 404, { error: 'That post is gone.' });
-          const root = rootOf(par); if (root.community && db.communities[root.community] && (db.communities[root.community].muted || []).includes(me.name)) return send(res, 403, { error: 'You are muted in this community.' });
-          const c = { id: id(7), author: me.name, permlink: 're-' + par.author + '-' + Date.now().toString(36), body: body0, parent: par.id, depth: Math.min(8, (par.depth || 0) + 1), created: Date.now(), votes: [], payout: '50' };
-          db.posts[c.id] = c; useRc(me, 'comment'); if (par.author !== me.name) notify(par.author, { type: 'reply', from: me.name, post: c.id }); mentions(body0, me.name, c.id); save();
-          return send(res, 200, { post: postPub(c, me, true) });
-        }
-        const title = clean(b.title, 255); if (title.length < 3) return send(res, 400, { error: 'Give your post a title.' });
-        const tags = [...new Set((Array.isArray(b.tags) ? b.tags : String(b.tags || '').split(/[\s,]+/)).map(t => String(t).toLowerCase().replace(/^#/, '')).filter(tagOk))].slice(0, 10);
-        const community = b.community && db.communities[b.community] ? b.community : null;
-        if (community && (db.communities[community].muted || []).includes(me.name)) return send(res, 403, { error: 'You are muted in this community.' });
-        const bens = (Array.isArray(b.beneficiaries) ? b.beneficiaries : []).map(x => ({ account: clean(x.account, 16).toLowerCase().replace(/^@/, ''), pct: Math.round(+x.pct || 0) })).filter(x => db.users[x.account] && x.account !== me.name && x.pct >= 1).slice(0, 8);
-        if (bens.reduce((n, x) => n + x.pct, 0) > 100) return send(res, 400, { error: 'Beneficiaries can share at most 100% of the author reward.' });
-        const x = { id: id(7), author: me.name, bens, permlink: slugify(title) + '-' + id(3).toLowerCase(), title, body: body0, tags: tags.length ? tags : ['blog'], community, created: Date.now(), votes: [], depth: 0, payout: ['50', '100', 'decline'].includes(b.payout) ? b.payout : '50' };
-        db.posts[x.id] = x; useRc(me, 'post'); mentions(body0, me.name, x.id);
-        for (const u of Object.values(db.users)) if ((u.follows || []).includes(me.name) && u.name !== me.name && (u.notify || 'on') === 'on') notify(u.name, { type: 'newpost', from: me.name, post: x.id });
-        save(); return send(res, 200, { post: postPub(x, me, true) });
+        if (limited('post:' + me.name, b.parent ? 20 : b.wave ? 12 : 6, 10 * 60e3)) return send(res, 429, { error: b.parent ? 'You are commenting very fast. Take a short break.' : 'You can publish up to 6 posts every 10 minutes.' });
+        const r = createPost(me, b); return send(res, r.code || 200, r.error ? { error: r.error } : { post: postPub(r.post, me, true) });
       }
+      if ((m = M('POST', /^\/api\/post\/([\w-]+)\/bookmark$/))) {
+        const x = db.posts[m[1]]; if (!x || x.deleted) return send(res, 404, { error: 'Post not found' });
+        const bm = me.bookmarks = me.bookmarks || [], i = bm.indexOf(x.id); if (i >= 0) bm.splice(i, 1); else { bm.unshift(x.id); if (bm.length > 500) bm.pop(); } save(); return send(res, 200, { bookmarked: i < 0 });
+      }
+      if (M('GET', '/api/bookmarks')) return send(res, 200, { posts: (me.bookmarks || []).map(i => db.posts[i]).filter(x => x && !x.deleted).map(x => postPub(x, me)) });
+      if (M('POST', '/api/image')) { // image upload for the editor (paste, drag and drop, or pick a file)
+        if (limited('img:' + me.name, 40, 3600e3)) return send(res, 429, { error: 'Too many uploads. Try again in an hour.' });
+        const chunks = []; let n = 0; for await (const c of req) { n += c.length; if (n > 6e6) return send(res, 413, { error: 'Images can be up to 6 MB.' }); chunks.push(c); }
+        const buf = Buffer.concat(chunks), sig = buf.slice(0, 12).toString('hex');
+        const ext = sig.startsWith('89504e47') ? 'png' : sig.startsWith('ffd8ff') ? 'jpg' : sig.startsWith('47494638') ? 'gif' : sig.startsWith('52494646') && buf.slice(8, 12).toString() === 'WEBP' ? 'webp' : null;
+        if (!ext) return send(res, 400, { error: 'Upload a PNG, JPG, GIF or WebP image.' });
+        const name = id(10) + '.' + ext; fs.writeFileSync(path.join(IMG_DIR, name), buf);
+        const base = `${String(req.headers['x-forwarded-proto'] || (req.socket.encrypted ? 'https' : 'http')).split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+        return send(res, 200, { url: base + '/img/' + name });
+      }
+      // drafts, saved on the server (open them on any device) and optionally scheduled
+      if (M('GET', '/api/drafts')) return send(res, 200, { drafts: Object.values(db.drafts).filter(d => d.owner === me.name).sort((a, b) => (a.at || 9e15) - (b.at || 9e15) || b.updated - a.updated) });
+      if (M('POST', '/api/drafts')) {
+        if (b.at) { const at = +new Date(b.at); if (!(at > Date.now() + 30e3) || at > Date.now() + 30 * DAY) return send(res, 400, { error: 'Pick a time between now and 30 days from now.' });
+          if (clean(b.title, 255).length < 3 || clean(b.body, 60000).length < 2) return send(res, 400, { error: 'Scheduled posts need a title and some text.' }); }
+        let d = b.id && db.drafts[b.id]; if (d && d.owner !== me.name) return send(res, 404, { error: 'Draft not found' });
+        if (!d) { if (Object.values(db.drafts).filter(x => x.owner === me.name).length >= 50) return send(res, 400, { error: 'You have 50 drafts. Delete some first.' }); d = db.drafts[id(7)] = { owner: me.name }; d.id = Object.keys(db.drafts).find(k => db.drafts[k] === d); }
+        Object.assign(d, { title: clean(b.title, 255), body: clean(b.body, 60000), tags: clean(b.tags, 300), community: b.community && db.communities[b.community] ? b.community : '', payout: ['50', '100', 'decline'].includes(b.payout) ? b.payout : '50', beneficiaries: Array.isArray(b.beneficiaries) ? b.beneficiaries.slice(0, 8) : [], updated: Date.now(), error: undefined });
+        d.at = b.at ? +new Date(b.at) : undefined;
+        save(); return send(res, 200, { draft: d });
+      }
+      if ((m = M('DELETE', /^\/api\/drafts\/([\w-]+)$/))) { const d = db.drafts[m[1]]; if (!d || d.owner !== me.name) return send(res, 404, { error: 'Draft not found' }); delete db.drafts[d.id]; save(); return send(res, 200, { ok: true }); }
       if ((m = M('PATCH', /^\/api\/post\/([\w-]+)$/))) {
         const x = db.posts[m[1]]; if (!x || x.deleted || x.author !== me.name) return send(res, 404, { error: 'Post not found' }); if (x.paid) return send(res, 400, { error: 'Paid-out posts can no longer be edited.' });
+        (x.revs = x.revs || []).push({ at: x.edited || x.created, title: x.title, body: x.body }); if (x.revs.length > 20) x.revs.shift();
         if ('body' in b) { const bd = clean(b.body, 60000); if (bd.length < 2) return send(res, 400, { error: 'Write something first.' }); x.body = bd; }
         if (!x.parent && 'title' in b) { const t = clean(b.title, 255); if (t.length >= 3) x.title = t; }
         if (!x.parent && 'tags' in b) { const tags = [...new Set((Array.isArray(b.tags) ? b.tags : String(b.tags).split(/[\s,]+/)).map(t => String(t).toLowerCase().replace(/^#/, '')).filter(tagOk))].slice(0, 10); if (tags.length) x.tags = tags; }
@@ -412,6 +461,8 @@ const server = http.createServer(async (req, res) => {
       const items = Object.values(db.posts).filter(q => q.author === n && !q.parent && !q.deleted).sort((a, b) => b.created - a.created).slice(0, 20).map(q => `<item><title>${e(q.title)}</title><link>${base}/@${n}/${q.permlink}</link><guid>${base}/@${n}/${q.permlink}</guid><pubDate>${new Date(q.created).toUTCString()}</pubDate><description>${e(excerpt(q.body, 400))}</description></item>`).join('');
       res.writeHead(200, { 'Content-Type': 'application/rss+xml; charset=utf-8' }); return res.end(`<?xml version="1.0"?><rss version="2.0"><channel><title>@${n} on Honeycomb</title><link>${base}/@${n}</link><description>${e(u.about)}</description>${items}</channel></rss>`);
     }
+    if (p.startsWith('/img/')) { const n = p.slice(5); if (!/^[\w-]+\.(png|jpg|gif|webp)$/.test(n) || !fs.existsSync(path.join(IMG_DIR, n))) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' }[n.split('.')[1]], 'Cache-Control': 'public, max-age=31536000, immutable' }); return fs.createReadStream(path.join(IMG_DIR, n)).pipe(res); }
     let f = path.normalize(path.join(PUB, p));
     if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');
     const ext = path.extname(f); let buf = fs.readFileSync(f);
