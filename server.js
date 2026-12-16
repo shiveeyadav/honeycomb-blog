@@ -320,7 +320,7 @@ const server = http.createServer(async (req, res) => {
         const ext = sig.startsWith('89504e47') ? 'png' : sig.startsWith('ffd8ff') ? 'jpg' : sig.startsWith('47494638') ? 'gif' : sig.startsWith('52494646') && buf.slice(8, 12).toString() === 'WEBP' ? 'webp' : null;
         if (!ext) return send(res, 400, { error: 'Upload a PNG, JPG, GIF or WebP image.' });
         const name = id(10) + '.' + ext; fs.writeFileSync(path.join(IMG_DIR, name), buf);
-        const base = `${String(req.headers['x-forwarded-proto'] || (req.socket.encrypted ? 'https' : 'http')).split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host), base = `${/^(localhost|127\.|\[::1\])/.test(host) ? 'http' : 'https'}://${host}`; // behind the proxy the site is always https
         return send(res, 200, { url: base + '/img/' + name });
       }
       // drafts, saved on the server (open them on any device) and optionally scheduled
