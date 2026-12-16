@@ -137,6 +137,8 @@ if (process.env.SEED_DEMO && !Object.values(db.users).some(u => u.demo)) {
   save();
 }
 
+db.witnesses = db.witnesses || {}; db.proposals = db.proposals || {};
+if (process.env.SEED_DEMO && !Object.keys(db.witnesses).length) { for (const [w, url] of [['demo-bee', 'Demo witness: runs a node for the community'], ['demo-maker', 'Demo witness: backup node in Europe']]) if (db.users[w]) db.witnesses[w] = { name: w, url, created: Date.now(), demo: true, missed: 0 }; save(); }
 // ---------- http ----------
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.xml': 'application/xml' };
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
