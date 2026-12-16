@@ -199,6 +199,7 @@ function feedList(kind, opts, me) {
   return list;
 }
 
+const ASSET_V = Date.now().toString(36);
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'), p = url.pathname;
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -466,6 +467,7 @@ const server = http.createServer(async (req, res) => {
     let f = path.normalize(path.join(PUB, p));
     if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');
     const ext = path.extname(f); let buf = fs.readFileSync(f);
+    if (ext === '.html') buf = Buffer.from(buf.toString().replace(/(src|href)="(\/[\w./-]+\.(?:js|css))"/g, `$1="$2?v=${ASSET_V}"`)); // new deploys never load stale scripts
     const pm = p.match(/^\/@([a-z0-9-]+)\/([\w-]+)$/), op = pm && Object.values(db.posts).find(q => q.author === pm[1] && q.permlink === pm[2] && !q.deleted);
     if (op && ext === '.html') { // link previews
       const e = s => String(s || '').replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])), img = firstImage(op.body);
