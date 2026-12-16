@@ -1,0 +1,1 @@
+{ "name": "honeycomb-blog", "version": "1.0.0", "description": "Hive.blog-style community blogging with a rewards economy (points only)", "main": "server.js", "scripts": { "start": "node server.js" }, "engines": { "node": ">=18" }, "license": "MIT" }

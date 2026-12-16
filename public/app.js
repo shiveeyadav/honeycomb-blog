@@ -1,0 +1,306 @@
+// Honeycomb front end: feeds, post pages with threaded comments, editor, profiles, wallet, communities.
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+let token = localStorage.getItem('hc_token') || '', me = null, INFO = { payoutDays: 7 };
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = n => '$' + (+n || 0).toFixed(2);
+const amt = n => (+n || 0).toFixed(3);
+function ago(t) { const s = (Date.now() - t) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; if (s < 30 * 86400) return Math.floor(s / 86400) + 'd ago'; return new Date(t).toLocaleDateString(); }
+function until(t) { const s = (t - Date.now()) / 1000; if (s <= 0) return 'now'; if (s < 3600) return 'in ' + Math.ceil(s / 60) + ' minutes'; if (s < 86400) return 'in ' + Math.round(s / 3600) + ' hours'; return 'in ' + Math.round(s / 86400) + ' days'; }
+const av = (name, hue, avatar, cls = '') => avatar ? `<img class="av ${cls}" src="${esc(avatar)}" alt="" loading="lazy">` : `<span class="av ${cls}" style="--h:${hue ?? 40}">${esc((name || '?')[0].toUpperCase())}</span>`;
+const userLink = (n, r) => `<a class="ulink" href="/@${n}" data-nav>@${esc(n)}</a>${r !== undefined ? ` <span class="rep" title="Reputation">${r}</span>` : ''}`;
+const postUrl = p => `/@${p.author}/${p.permlink}`;
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), 3200); }
+async function api(path, opts = {}) {
+  const r = await fetch('/api/' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const j = await r.json().catch(() => ({})); if (r.status === 401 && token && !/login|register/.test(path)) { token = ''; localStorage.removeItem('hc_token'); me = null; header(); }
+  if (!r.ok) { const e = new Error(j.error || 'Something went wrong'); e.status = r.status; throw e; } return j;
+}
+function modal(html) { $('#mcard').innerHTML = html; $('#modal').hidden = false; $('#mcard').querySelector('input,textarea,select,button')?.focus(); }
+const closeModal = () => { $('#modal').hidden = true; };
+$('#modal').onclick = e => { if (e.target.id === 'modal') closeModal(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeModal(); $('.pop')?.remove(); } });
+const need = () => { if (!me) { login(); return true; } return false; };
+
+// ---------- voting ----------
+function voteBar(p) {
+  const tip = p.paid ? `Paid ${money(p.paid.total)} · author ${money(p.paid.author)} · curators ${money(p.paid.curators)}` : `Pending payout ${money(p.payout)} · pays out ${until(p.payoutAt)}`;
+  return `<div class="vbar" data-pid="${p.id}"><button class="vote up ${p.myVote > 0 ? 'on' : ''}" data-up="${p.id}" aria-label="Upvote" ${p.paid ? 'disabled' : ''}><svg viewBox="0 0 20 20"><path d="M10 3l7 9h-4v5H7v-5H3z"/></svg></button>
+    <button class="vote down ${p.myVote < 0 ? 'on' : ''}" data-down="${p.id}" aria-label="Downvote" ${p.paid ? 'disabled' : ''}><svg viewBox="0 0 20 20"><path d="M10 17l-7-9h4V3h6v5h4z"/></svg></button>
+    <button class="payout ${p.payout > 0 ? 'has' : ''} ${p.paid ? 'paid' : ''}" data-pay="${p.id}" title="${tip}">${money(p.paid ? p.paid.total : p.payout)}</button>
+    <span class="vcount" title="${p.votes} votes">${p.votes} vote${p.votes === 1 ? '' : 's'}</span></div>`;
+}
+function bindVotes(scope, list, onChange) {
+  const find = id => list.find(x => x.id === id);
+  scope.querySelectorAll('[data-up],[data-down]').forEach(b => b.onclick = e => {
+    e.preventDefault(); e.stopPropagation(); if (need()) return; const p = find(b.dataset.up || b.dataset.down), down = !!b.dataset.down;
+    if ((down ? p.myVote < 0 : p.myVote > 0)) return castVote(p, 0, onChange); // click again = remove vote
+    $('.pop')?.remove(); const r = b.getBoundingClientRect(), saved = +localStorage.getItem('hc_w') || 100;
+    document.body.insertAdjacentHTML('beforeend', `<div class="pop" style="left:${Math.min(r.left + scrollX, innerWidth - 300)}px;top:${r.bottom + scrollY + 6}px"><div class="row"><b id="wv">${down ? '−' : ''}${saved}%</b><small id="wval">≈ ${money(me.voteValue * saved / 100)}</small></div>
+      <input type="range" id="wr" min="1" max="100" value="${saved}" aria-label="Vote weight"><div class="row"><button class="btn small ${down ? 'red' : 'go'}" id="wgo">${down ? 'Downvote' : 'Upvote'}</button><button class="btn small ghost" id="wx">Cancel</button></div>
+      <small class="dim">Voting power ${down ? me.dmana : me.mana}% · a 100% vote uses 2% of it</small></div>`);
+    $('#wr').oninput = e2 => { $('#wv').textContent = (down ? '−' : '') + e2.target.value + '%'; $('#wval').textContent = '≈ ' + money(me.voteValue * e2.target.value / 100); };
+    $('#wx').onclick = () => $('.pop').remove();
+    $('#wgo').onclick = () => { const w = +$('#wr').value; localStorage.setItem('hc_w', w); $('.pop').remove(); castVote(p, down ? -w : w, onChange); };
+  });
+  scope.querySelectorAll('[data-pay]').forEach(b => b.onclick = e => { e.preventDefault(); e.stopPropagation(); const p = find(b.dataset.pay); payoutInfo(p); });
+}
+async function castVote(p, w, onChange) {
+  try { const j = await api(`post/${p.id}/vote`, { body: { weight: w } }); Object.assign(p, j.post); me = j.me; header(); (onChange || (() => {}))(p);
+    const bar = document.querySelector(`.vbar[data-pid="${p.id}"]`); if (bar) { bar.outerHTML = voteBar(p); bindVotes(document.querySelector(`[data-card="${p.id}"]`) || document, [p], onChange); }
+    toast(w > 0 ? `Upvoted ${w}%` : w < 0 ? `Downvoted ${-w}%` : 'Vote removed'); } catch (e) { toast(e.message); }
+}
+async function payoutInfo(p) {
+  let full = p; if (!p.voters) try { full = (await api('post/' + p.id)).post; } catch (_) {}
+  modal(`<h3>${p.paid ? 'Paid out' : 'Pending payout'}: ${money(p.paid ? p.paid.total : p.payout)}</h3>
+    ${p.paid ? `<p>Author got ${money(p.paid.author)} · curators got ${money(p.paid.curators)}</p>` : `<p>Votes can change this until the payout ${until(p.payoutAt)}. Then it's split 50/50 between the author and the voters (curators).${p.payoutType === '100' ? ' The author takes 100% Honey Power.' : p.payoutType === 'decline' ? ' The author declined the payout.' : ' The author gets half in Honey Power and half in Honey Dollars.'}</p>`}
+    <h4>Voters</h4><div class="voters">${(full.voters || []).map(v => `<div class="row between"><span>${userLink(v.voter)}</span><span class="${v.pct < 0 ? 'neg' : ''}">${v.pct}% · ${money(v.value)}</span></div>`).join('') || '<p class="dim">No votes yet.</p>'}</div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" onclick="closeModal()">Close</button></div>`);
+}
+
+// ---------- feeds ----------
+function card(p) {
+  return `<article class="card post" data-card="${p.id}">
+    <div class="meta">${av(p.author, p.authorHue, p.authorAvatar, 'sm')}${userLink(p.author, p.authorRep)}${p.community ? ` in <a href="/c/${p.community}" data-nav>${esc(p.communityTitle)}</a>` : ` in <a href="/trending/${p.tags[0]}" data-nav>#${esc(p.tags[0])}</a>`} · <time title="${new Date(p.created).toLocaleString()}">${ago(p.created)}</time>${p.pinned ? ' · <span class="pin">📌 Pinned</span>' : ''}${p.rebloggedBy ? ` · <span class="dim">🔁 reblogged by @${esc(p.rebloggedBy)}</span>` : ''}</div>
+    <a class="body" href="${postUrl(p)}" data-nav>${p.image ? `<img class="thumb" src="${esc(p.image)}" alt="" loading="lazy">` : ''}<div><h2>${esc(p.title)}</h2><p>${esc(p.excerpt)}</p></div></a>
+    <div class="foot">${voteBar(p)}<a class="dim" href="${postUrl(p)}#comments" data-nav>💬 ${p.replies}</a>${p.reblogs ? `<span class="dim">🔁 ${p.reblogs}</span>` : ''}</div></article>`;
+}
+async function feed(kind = 'trending', tag = '', community = null) {
+  const sorts = [['trending', 'Trending'], ['hot', 'Hot'], ['created', 'New'], ['payout', 'Payouts']]; if (me && !tag && !community) sorts.push(['feed', 'My feed']);
+  const base = community ? `/c/${community}` : '';
+  let header2 = ''; let C = null;
+  if (community) { C = (await api('community/' + community)).community;
+    header2 = `<div class="chead" style="--h:${C.hue}"><div><h1>${esc(C.title)}</h1><p>${esc(C.about)}</p><small>${C.subs} subscribers · ${C.authors} active authors · owner ${userLink(C.owner)}</small></div>
+      <div class="col"><button class="btn ${C.subscribed ? 'ghost' : 'go'}" id="csub">${C.subscribed ? 'Joined ✓' : 'Join'}</button><a class="btn" href="/write?community=${C.id}" data-nav>New post</a>${C.mod ? '<button class="btn ghost small" id="cset">Settings</button>' : ''}</div></div>`; }
+  $('#view').innerHTML = `<div class="layout"><aside class="left">${leftNav()}</aside><section>${header2}${tag ? `<h1 class="ftitle">#${esc(tag)}</h1>` : ''}
+    <div class="sorts">${sorts.map(([k, l]) => `<a href="${k === 'feed' ? '/feed' : `${base}/${k}${tag ? '/' + tag : ''}`}" data-nav class="${k === kind ? 'on' : ''}">${l}</a>`).join('')}</div><div id="list"><p class="dim pad">Loading…</p></div><button class="btn ghost more" id="more" hidden>Load more</button></section>
+    <aside class="right">${C ? `<div class="card side"><h3>Rules</h3>${C.rules ? `<ol>${C.rules.split('\n').filter(Boolean).map(r => `<li>${esc(r)}</li>`).join('')}</ol>` : '<p class="dim">No rules yet.</p>'}<h3>Moderators</h3><p>${C.mods.map(m => userLink(m)).join(', ')}</p></div>` : rewardsBox()}<div class="card side" id="ttags"><h3>Trending tags</h3><p class="dim">…</p></div></aside></div>`;
+  if (C) { $('#csub').onclick = async () => { if (need()) return; const j = await api(`community/${C.id}/subscribe`, { body: {} }); toast(j.subscribed ? 'Joined!' : 'Left the community'); refreshMe(); feed(kind, tag, community); };
+    if ($('#cset')) $('#cset').onclick = () => communitySettings(C); }
+  api('tags').then(({ tags }) => { const el = $('#ttags'); if (el) el.innerHTML = `<h3>Trending tags</h3><div class="tags">${tags.slice(0, 16).map(t => `<a href="/trending/${t.tag}" data-nav>#${esc(t.tag)}</a>`).join('')}</div>`; }).catch(() => {});
+  let off = 0, all = [];
+  const load = async () => {
+    const q = new URLSearchParams({ offset: off }); if (tag) q.set('tag', tag); if (community) q.set('community', community);
+    let r; try { r = await api(`feed/${kind}?${q}`); } catch (e) { $('#list').innerHTML = `<p class="dim pad">${esc(e.message)}</p>`; return; }
+    all = all.concat(r.posts); off += r.posts.length;
+    const html = r.posts.map(card).join(''); if (off === r.posts.length) $('#list').innerHTML = html || `<div class="card empty">${kind === 'feed' ? 'Follow some authors and their posts show up here.' : 'No posts here yet. <a href="/write" data-nav>Write the first one</a>.'}</div>`; else $('#list').insertAdjacentHTML('beforeend', html);
+    bindVotes($('#list'), all, null); bindMod(all, C); $('#more').hidden = !r.more;
+  };
+  $('#more').onclick = load; load();
+}
+function bindMod(list, C) {
+  if (!C || !C.mod) return;
+  list.forEach(p => { const c = document.querySelector(`[data-card="${p.id}"] .foot`); if (!c || c.querySelector('.modt')) return;
+    c.insertAdjacentHTML('beforeend', `<span class="modt"><button class="linkish" data-pin="${p.id}">${p.pinned ? 'Unpin' : 'Pin'}</button> · <button class="linkish" data-mute="${p.id}">${p.muted ? 'Unmute' : 'Mute'}</button></span>`); });
+  $$('[data-pin]').forEach(b => b.onclick = async () => { await api(`community/${C.id}/pin`, { body: { post: b.dataset.pin } }); route(); });
+  $$('[data-mute]').forEach(b => b.onclick = async () => { await api(`community/${C.id}/mutepost`, { body: { post: b.dataset.mute } }); route(); });
+}
+function communitySettings(C) {
+  modal(`<h3>Community settings</h3><label>About</label><textarea id="ca" rows="3" maxlength="300">${esc(C.about)}</textarea><label>Rules <small>one per line</small></label><textarea id="cr" rows="5" maxlength="2000">${esc(C.rules)}</textarea>
+    ${C.owner === me.name ? '<label>Add or remove a moderator</label><div class="row"><input id="cm" placeholder="account name"><button class="btn small" id="cmb">Toggle mod</button></div>' : ''}
+    <label>Mute or unmute an account in this community</label><div class="row"><input id="cu" placeholder="account name"><button class="btn small" id="cub">Toggle mute</button></div>
+    <div class="row" style="margin-top:14px"><button class="btn go" id="cs">Save</button><button class="btn ghost" onclick="closeModal()">Close</button></div>`);
+  $('#cs').onclick = async () => { await api(`community/${C.id}/settings`, { body: { about: $('#ca').value, rules: $('#cr').value } }); closeModal(); toast('Saved'); route(); };
+  if ($('#cmb')) $('#cmb').onclick = async () => { try { const j = await api(`community/${C.id}/mod`, { body: { user: $('#cm').value } }); toast('Moderators: ' + j.mods.join(', ')); } catch (e) { toast(e.message); } };
+  $('#cub').onclick = async () => { try { const j = await api(`community/${C.id}/mute`, { body: { user: $('#cu').value } }); toast(j.muted ? 'Muted in this community' : 'Unmuted'); } catch (e) { toast(e.message); } };
+}
+const leftNav = () => `<div class="card side"><a href="/trending" data-nav>🔥 All posts</a>${me ? '<a href="/feed" data-nav>🏠 My feed</a>' : ''}<a href="/communities" data-nav>🐝 Explore communities</a>${me ? `<a href="/@${me.name}/wallet" data-nav>👛 Wallet</a>` : ''}
+  ${me && me.subs.length ? `<h4>My communities</h4>${me.subs.map(c => `<a href="/c/${c.id}" data-nav><span class="dot" style="--h:${c.hue}"></span>${esc(c.title)}</a>`).join('')}` : ''}</div>`;
+const rewardsBox = () => `<div class="card side"><h3>How rewards work</h3><p>Upvote posts you love. For ${INFO.payoutDays} days, votes add to a post's payout. Then half goes to the author and half to the people who voted. Bigger Honey Power means stronger votes.</p>${me ? `<p class="dim">Your vote is worth about <b>${money(me.voteValue)}</b> now · voting power ${me.mana}%</p>` : '<a class="btn go" href="/login" data-nav>Join Honeycomb</a>'}</div>`;
+
+// ---------- post page ----------
+async function postPage(author, permlink) {
+  $('#view').innerHTML = '<p class="dim pad">Loading…</p>';
+  let d; try { d = await api('post/' + permlink); } catch (e) { $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  const P = d.post, A = d.author, flat = []; const walk = n => { flat.push(n); n.children.forEach(walk); }; walk(P);
+  const isComment = !!P.parent;
+  $('#view').innerHTML = `<article class="article">${isComment ? `<div class="card note">You are viewing one comment of <a href="/@${P.rootAuthor}/${P.rootPermlink}" data-nav>${esc(P.rootTitle)}</a>. <a href="/@${P.rootAuthor}/${P.rootPermlink}" data-nav>See the full post</a></div>` : ''}
+    ${isComment ? '' : `<h1>${esc(P.title)}</h1>`}<div class="meta">${av(A.name, A.hue, A.avatar)}<div>${userLink(A.name, A.rep)}${d.community ? ` in <a href="/c/${d.community.id}" data-nav>${esc(d.community.title)}</a>` : ''}<br><small class="dim">${ago(P.created)}${P.edited ? ' · edited' : ''}</small></div>
+      ${me && me.name !== A.name ? `<button class="btn small ${A.iFollow ? 'ghost' : 'go'}" id="fol">${A.iFollow ? 'Following' : 'Follow'}</button>` : ''}</div>
+    <div class="md">${md(P.body)}</div>
+    ${isComment ? '' : `<div class="tags">${P.tags.map(t => `<a href="/trending/${t}" data-nav>#${esc(t)}</a>`).join('')}</div>`}
+    <div class="pfoot" data-card="${P.id}">${voteBar(P)}<div class="row">${!isComment && me && me.name !== P.author ? `<button class="btn small ghost" id="rb">${P.reblogged ? '🔁 Reblogged' : '🔁 Reblog'}</button>` : ''}<button class="btn small ghost" id="share">Share</button>
+      ${me && me.name === P.author ? `<button class="btn small ghost" id="edit">Edit</button>${!P.votes && !P.replies ? '<button class="btn small ghost" id="del">Delete</button>' : ''}` : ''}${d.community && d.community.mod && !isComment ? `<button class="btn small ghost" id="mpin">${P.pinned ? 'Unpin' : 'Pin'}</button><button class="btn small ghost" id="mmute">${P.muted ? 'Unmute' : 'Mute post'}</button>` : ''}</div></div>
+    <div class="authorbox card">${av(A.name, A.hue, A.avatar)}<div><b>${esc(A.display)}</b> ${userLink(A.name, A.rep)}<p>${esc(A.about || '')}</p><small class="dim">${A.followers} followers · ${A.posts} posts</small></div></div>
+    <section id="comments"><div class="row between"><h2>${P.replies} comment${P.replies === 1 ? '' : 's'}</h2><select id="csort" aria-label="Sort comments"><option value="votes">Most rewarded</option><option value="new">Newest</option><option value="old">Oldest</option></select></div>
+      ${me ? replyBox(P.id) : '<p><a href="/login" data-nav>Log in</a> to comment and earn rewards for good comments.</p>'}<div id="tree"></div></section></article>`;
+  const drawTree = () => { const s = $('#csort').value, sortFn = s === 'new' ? (a, b) => b.created - a.created : s === 'old' ? (a, b) => a.created - b.created : (a, b) => b.payout - a.payout || a.created - b.created;
+    const sortRec = n => { n.children.sort(sortFn); n.children.forEach(sortRec); }; sortRec(P);
+    $('#tree').innerHTML = P.children.map(commentHtml).join(''); bindVotes($('#tree'), flat, null); bindReplies(); };
+  const bindReplies = () => {
+    $$('[data-reply]').forEach(b => b.onclick = () => { if (need()) return; const box = document.getElementById('rb-' + b.dataset.reply); if (box.innerHTML) { box.innerHTML = ''; return; } box.innerHTML = replyBox(b.dataset.reply); hookReply(b.dataset.reply); });
+    $$('[data-cedit]').forEach(b => b.onclick = () => { const c = flat.find(x => x.id === b.dataset.cedit), box = document.getElementById('rb-' + c.id); box.innerHTML = replyBox(c.id, c.body, true); hookReply(c.id, true); });
+    $$('[data-collapse]').forEach(b => b.onclick = () => { const el = b.closest('.cmt'); el.classList.toggle('closed'); b.textContent = el.classList.contains('closed') ? '[+]' : '[–]'; });
+  };
+  const hookReply = (pid, editing) => {
+    const f = document.getElementById('rf-' + pid); f.querySelector('textarea').focus();
+    f.querySelector('[data-prev]').onclick = () => { const pv = f.querySelector('.prev'); pv.hidden = !pv.hidden; pv.innerHTML = md(f.querySelector('textarea').value); };
+    f.onsubmit = async e => { e.preventDefault(); const text = f.querySelector('textarea').value.trim(); if (!text) return;
+      try { if (editing) await api('post/' + pid, { method: 'PATCH', body: { body: text } }); else await api('post', { body: { parent: pid, body: text } }); toast(editing ? 'Saved' : 'Comment posted'); postPage(author, permlink); } catch (er) { toast(er.message); } };
+    const cx = f.querySelector('[data-cancel]'); if (cx) cx.onclick = () => { f.parentElement.innerHTML = ''; };
+  };
+  if (me) hookReply(P.id);
+  $('#csort').onchange = drawTree; drawTree(); bindVotes($('.pfoot'), [P], null);
+  if ($('#fol')) $('#fol').onclick = async () => { const j = await api(`user/${A.name}/follow`, { body: {} }); $('#fol').textContent = j.on ? 'Following' : 'Follow'; $('#fol').classList.toggle('go', !j.on); $('#fol').classList.toggle('ghost', j.on); };
+  if ($('#rb')) $('#rb').onclick = async () => { if (!P.reblogged && !confirm('Reblog this post to your blog? Your followers will see it.')) return; const j = await api(`post/${P.id}/reblog`, { body: {} }); P.reblogged = j.reblogged; $('#rb').textContent = j.reblogged ? '🔁 Reblogged' : '🔁 Reblog'; };
+  $('#share').onclick = async () => { const u = location.origin + postUrl(P); try { if (navigator.share) await navigator.share({ title: P.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
+  if ($('#edit')) $('#edit').onclick = () => isComment ? null : go(`/write?edit=${P.id}`);
+  if ($('#del')) $('#del').onclick = async () => { if (!confirm('Delete this post?')) return; try { await api('post/' + P.id, { method: 'DELETE' }); toast('Deleted'); go('/@' + me.name); } catch (e) { toast(e.message); } };
+  if ($('#mpin')) $('#mpin').onclick = async () => { await api(`community/${d.community.id}/pin`, { body: { post: P.id } }); postPage(author, permlink); };
+  if ($('#mmute')) $('#mmute').onclick = async () => { await api(`community/${d.community.id}/mutepost`, { body: { post: P.id } }); postPage(author, permlink); };
+  if (location.hash === '#comments') setTimeout(() => $('#comments').scrollIntoView(), 50);
+}
+const replyBox = (pid, text = '', editing) => `<form class="reply" id="rf-${pid}"><textarea rows="${editing ? 5 : 3}" maxlength="60000" placeholder="Write a comment (Markdown works)">${esc(text)}</textarea><div class="prev md" hidden></div>
+  <div class="row"><button class="btn small go">${editing ? 'Save' : 'Comment'}</button><button type="button" class="btn small ghost" data-prev>Preview</button>${pid && text !== undefined && (editing || document.getElementById('rb-' + pid)) ? '<button type="button" class="btn small ghost" data-cancel>Cancel</button>' : ''}</div></form>`;
+function commentHtml(c) {
+  return `<div class="cmt" data-card="${c.id}" style="--d:${Math.min(c.depth, 6)}"><div class="meta">${av(c.author, c.authorHue, c.authorAvatar, 'sm')}${userLink(c.author, c.authorRep)} · <a class="dim" href="${postUrl(c)}" data-nav>${ago(c.created)}</a>${c.edited ? ' <small class="dim">(edited)</small>' : ''} <button class="linkish" data-collapse>[–]</button></div>
+    <div class="cbody"><div class="md">${md(c.body)}</div><div class="foot">${voteBar(c)}<button class="linkish" data-reply="${c.id}">Reply</button>${me && me.name === c.author && !c.paid ? `<button class="linkish" data-cedit="${c.id}">Edit</button>` : ''}</div><div id="rb-${c.id}"></div>
+    ${c.children.map(commentHtml).join('')}</div></div>`;
+}
+
+// ---------- editor ----------
+async function write() {
+  if (need()) return;
+  const qs = new URLSearchParams(location.search), editId = qs.get('edit');
+  let draft = JSON.parse(localStorage.getItem('hc_draft') || '{}'), P = null;
+  if (editId) { P = (await api('post/' + editId)).post; draft = { title: P.title, body: P.body, tags: P.tags.join(' '), community: P.community }; }
+  const comms = (await api('communities')).communities.filter(c => c.subscribed || c.id === (qs.get('community') || draft.community));
+  $('#view').innerHTML = `<div class="editor"><div class="ecol"><h1>${P ? 'Edit post' : 'Write a post'}</h1>
+    <input id="et" type="text" maxlength="255" placeholder="Title" value="${esc(draft.title || '')}">
+    <div class="tb">${[['B', '**', '**', 'Bold'], ['I', '*', '*', 'Italic'], ['H', '## ', '', 'Heading'], ['❝', '> ', '', 'Quote'], ['•', '- ', '', 'List'], ['🔗', '[', '](https://)', 'Link'], ['🖼', '![](', ')', 'Image URL'], ['</>', '```\n', '\n```', 'Code'], ['—', '\n---\n', '', 'Divider']].map(([l, a, z, t]) => `<button type="button" data-a="${esc(a)}" data-z="${esc(z)}" title="${t}">${l}</button>`).join('')}<span class="dim">Markdown · paste image links · YouTube links embed</span></div>
+    <textarea id="eb" rows="18" maxlength="60000" placeholder="Tell your story…">${esc(draft.body || '')}</textarea>
+    <input id="eg" type="text" placeholder="Tags (up to 10, separated by spaces), e.g. photography travel" value="${esc(draft.tags || '')}">
+    <div class="row">${P ? '' : `<label class="lab">Post in <select id="ec"><option value="">My blog</option>${comms.map(c => `<option value="${c.id}" ${(qs.get('community') || draft.community) === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label>
+      <label class="lab">Rewards <select id="ep"><option value="50">50% Honey Dollars / 50% Honey Power</option><option value="100">100% Honey Power</option><option value="decline">Decline payout</option></select></label>`}</div>
+    <div class="row"><button class="btn go" id="epub">${P ? 'Save changes' : 'Publish'}</button>${P ? '' : '<button class="btn ghost" id="eclear">Clear draft</button>'}<span class="dim" id="esaved"></span></div></div>
+    <div class="ecol"><h3 class="dim">Preview</h3><div class="card preview"><h1 id="pt"></h1><div class="md" id="pb"></div></div></div></div>`;
+  const prev = () => { $('#pt').textContent = $('#et').value; $('#pb').innerHTML = md($('#eb').value); if (!P) { localStorage.setItem('hc_draft', JSON.stringify({ title: $('#et').value, body: $('#eb').value, tags: $('#eg').value, community: $('#ec').value })); $('#esaved').textContent = 'Draft saved'; } };
+  ['#et', '#eb', '#eg'].forEach(s => $(s).oninput = prev); if ($('#ec')) $('#ec').onchange = prev; prev();
+  $$('.tb [data-a]').forEach(b => b.onclick = () => { const t = $('#eb'), s = t.selectionStart, e = t.selectionEnd, sel = t.value.slice(s, e); t.setRangeText(b.dataset.a + sel + b.dataset.z, s, e, 'end'); t.focus(); prev(); });
+  if ($('#eclear')) $('#eclear').onclick = () => { if (!confirm('Clear this draft?')) return; localStorage.removeItem('hc_draft'); write(); };
+  $('#epub').onclick = async () => {
+    const body = { title: $('#et').value, body: $('#eb').value, tags: $('#eg').value };
+    try { let j; if (P) j = await api('post/' + P.id, { method: 'PATCH', body }); else j = await api('post', { body: { ...body, community: $('#ec').value, payout: $('#ep').value } });
+      if (!P) localStorage.removeItem('hc_draft'); toast(P ? 'Saved' : 'Published! Votes add to its payout for ' + INFO.payoutDays + ' days.'); go(postUrl(j.post)); } catch (e) { toast(e.message); }
+  };
+}
+
+// ---------- profile ----------
+async function profile(name, tab = 'blog') {
+  if (tab === 'wallet') return wallet(name);
+  let d; const kind = ['followers', 'following'].includes(tab) ? tab : null;
+  try { d = kind ? await api(`user/${name}`) : await api(`user/${name}?tab=${tab}`); } catch (e) { $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  const U = d.user, mine = me && me.name === U.name;
+  $('#view').innerHTML = `<div class="phead" style="--h:${U.hue}${U.cover ? `;background-image:linear-gradient(#0008,#000c),url('${esc(U.cover)}')` : ''}"><div class="pin2">${av(U.name, U.hue, U.avatar, 'xl')}<div><h1>${esc(U.display)} <span class="rep big">${U.rep}</span></h1><p>@${esc(U.name)}${U.demo ? ' · <span class="tag demo">demo account</span>' : ''}</p><p>${esc(U.about)}</p>
+      <small>${U.location ? '📍 ' + esc(U.location) + ' · ' : ''}${U.website ? `<a href="${esc(U.website)}" target="_blank" rel="noopener nofollow">${esc(U.website.replace(/^https:\/\//, ''))}</a> · ` : ''}Joined ${new Date(U.created).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</small>
+      <div class="pstats"><a href="/@${U.name}/followers" data-nav><b>${U.followers}</b> followers</a><a href="/@${U.name}/following" data-nav><b>${U.following}</b> following</a><span><b>${U.posts}</b> posts</span><span><b>${U.power.toFixed(0)}</b> Honey Power</span><a href="/@${U.name}/rss" target="_blank">RSS</a></div></div>
+      <div class="col">${me && !mine ? `<button class="btn ${U.iFollow ? 'ghost' : 'go'}" id="pf">${U.iFollow ? 'Following' : 'Follow'}</button><button class="btn ghost small" id="pm">${U.iMute ? 'Unmute' : 'Mute'}</button><a class="btn ghost small" href="/@${me.name}/wallet?to=${U.name}" data-nav>Send HONEY</a>` : ''}${mine ? '<button class="btn ghost" id="pset">Edit profile</button>' : ''}</div></div></div>
+    <nav class="ptabs">${[['blog', 'Blog'], ['posts', 'Posts'], ['comments', 'Comments'], ['replies', 'Replies'], ['wallet', 'Wallet']].map(([k, l]) => `<a href="/@${U.name}${k === 'blog' ? '' : '/' + k}" data-nav class="${tab === k ? 'on' : ''}">${l}</a>`).join('')}</nav>
+    <div class="narrow" id="plist"></div>`;
+  if (kind) { const { users } = await api(`user/${name}/${kind}`); $('#plist').innerHTML = `<h2>${kind === 'followers' ? 'Followers' : 'Following'}</h2>` + (users.map(u => `<div class="card urow">${av(u.name, u.hue, u.avatar)}<div>${userLink(u.name, u.rep)}<br><small class="dim">${esc(u.about || '')}</small></div></div>`).join('') || '<p class="dim">Nobody yet.</p>'); }
+  else { const list = d.posts; $('#plist').innerHTML = list.length ? list.map(p => p.parent ? `<article class="card post" data-card="${p.id}"><div class="meta">${userLink(p.author, p.authorRep)} replied to <a href="/@${p.rootAuthor}/${p.rootPermlink}" data-nav>${esc(p.rootTitle || 'a post')}</a> · ${ago(p.created)}</div><a class="body" href="${postUrl(p)}" data-nav><p>${esc(p.excerpt)}</p></a><div class="foot">${voteBar(p)}</div></article>` : card(p)).join('') : '<div class="card empty">Nothing here yet.</div>'; bindVotes($('#plist'), list, null); }
+  if ($('#pf')) $('#pf').onclick = async () => { const j = await api(`user/${U.name}/follow`, { body: {} }); toast(j.on ? 'Following @' + U.name : 'Unfollowed'); profile(name, tab); };
+  if ($('#pm')) $('#pm').onclick = async () => { const j = await api(`user/${U.name}/mute`, { body: {} }); toast(j.on ? 'Muted. You won\'t see their posts or notifications.' : 'Unmuted'); profile(name, tab); };
+  if ($('#pset')) $('#pset').onclick = () => { modal(`<h3>Edit profile</h3>${[['display', 'Display name', U.display], ['about', 'About', U.about], ['location', 'Location', U.location], ['website', 'Website (https://…)', U.website], ['avatar', 'Profile picture URL (https://…)', U.avatar], ['cover', 'Cover image URL (https://…)', U.cover]].map(([k, l, v]) => `<label>${l}</label><input data-k="${k}" value="${esc(v)}">`).join('')}
+      <div class="row" style="margin-top:14px"><button class="btn go" id="ps">Save</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`);
+    $('#ps').onclick = async () => { const body = {}; $$('[data-k]').forEach(i => body[i.dataset.k] = i.value); await api('me', { method: 'PATCH', body }); closeModal(); toast('Profile saved'); await refreshMe(); profile(name, tab); }; };
+}
+
+// ---------- wallet ----------
+async function wallet(name) {
+  let W; try { W = await api('wallet/' + name); } catch (e) { $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  const mine = me && me.name === name, to = new URLSearchParams(location.search).get('to');
+  const row = (title, desc, val, acts) => `<div class="wrow"><div><b>${title}</b><p class="dim">${desc}</p></div><div class="wval">${val}${mine && acts ? `<div class="row">${acts}</div>` : ''}</div></div>`;
+  $('#view').innerHTML = `<div class="narrow"><div class="row between"><h1>${mine ? 'Your wallet' : '@' + esc(name) + "'s wallet"}</h1><a class="btn ghost small" href="/@${name}" data-nav>← Blog</a></div>
+    <p class="note card">Honeycomb points are for this community only. They are not a real cryptocurrency and can't be cashed out.</p>
+    ${mine ? `<div class="card"><div class="row between"><b>Voting power</b><span>${W.mana}%</span></div><div class="bar"><i style="width:${W.mana}%"></i></div><small class="dim">Recharges to 100% over 5 days. Your 100% upvote is worth about ${money(W.voteValue)} now.</small></div>` : ''}
+    <div class="card wallet">
+      ${row('HONEY', 'Tradable points. Power up to vote with more weight.', `${amt(W.honey)} HONEY`, `<button class="btn small" data-w="transfer" data-asset="HONEY">Transfer</button><button class="btn small" data-w="powerup">Power up</button>`)}
+      ${row('Honey Power', `Gives your votes weight and earns curation rewards. Power down takes ${INFO.powerDownWeeks || 13} weeks, one part a week.${W.powerDown ? `<br><b>Powering down:</b> ${amt(W.powerDown.left)} HP left, next ${amt(W.powerDown.part)} ${until(W.powerDown.next)}.` : ''}`, `${amt(W.power)} HP`, `<button class="btn small" data-w="powerdown">${W.powerDown ? 'Stop power down' : 'Power down'}</button>`)}
+      ${row('Honey Dollars', 'Steady points worth about $1. Convert to HONEY or move to savings.', `${amt(W.dollars)} HD`, `<button class="btn small" data-w="transfer" data-asset="HD">Transfer</button><button class="btn small" data-w="convert">Convert</button><button class="btn small" data-w="deposit">To savings</button>`)}
+      ${row('Savings', `Earns ${Math.round(W.apr * 100)}% a year in Honey Dollars. Withdrawals take 3 days.${(W.withdraws || []).length ? `<br>Coming back: ${W.withdraws.map(w => amt(w.amount) + ' HD ' + until(w.at)).join(', ')}` : ''}`, `${amt(W.savings)} HD`, `<button class="btn small" data-w="withdraw">Withdraw</button>`)}
+      ${row('Pending author rewards', `Author share of ${mine ? 'your' : 'their'} posts that are still within ${INFO.payoutDays} days.`, money(W.pendingAuthor), '')}</div>
+    <h2>Rewards</h2><div class="card">${W.rewards.length ? W.rewards.map(r => `<div class="hrow"><span>${r.kind === 'author' ? '✍️ Author reward' : '🐝 Curation reward'} · <a href="#" data-goto="${r.post}">${esc(r.title || 'a comment')}</a></span><span><b>${amt(r.amount)}</b> <small class="dim">${ago(r.at)}</small></span></div>`).join('') : '<p class="dim">No rewards yet. Posts pay out after ' + INFO.payoutDays + ' days.</p>'}</div>
+    ${mine ? `<h2>History</h2><div class="card">${W.history.length ? W.history.map(h => `<div class="hrow"><span>${esc(h.text)}${h.memo ? ` <small class="dim">“${esc(h.memo)}”</small>` : ''}</span><small class="dim">${ago(h.at)}</small></div>`).join('') : '<p class="dim">Nothing yet.</p>'}</div>` : ''}</div>`;
+  $$('[data-goto]').forEach(a => a.onclick = async e => { e.preventDefault(); try { const { post } = await api('post/' + a.dataset.goto); go(postUrl(post)); } catch (er) { toast(er.message); } });
+  const done = m => { closeModal(); toast(m); refreshMe(); wallet(name); };
+  const form = (title, fields, go2) => { modal(`<h3>${title}</h3>${fields}<div class="row" style="margin-top:14px"><button class="btn go" id="wok">Confirm</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`); $('#wok').onclick = async () => { try { await go2(); } catch (e) { toast(e.message); } }; };
+  const amountF = (max, unit) => `<label>Amount <small>(you have ${amt(max)} ${unit})</small></label><div class="row"><input id="wa" type="number" step="0.001" min="0.001" max="${max}"><button type="button" class="btn small ghost" onclick="document.getElementById('wa').value='${amt(max)}'">Max</button></div>`;
+  $$('[data-w]').forEach(b => b.onclick = () => {
+    const k = b.dataset.w;
+    if (k === 'transfer') { const asset = b.dataset.asset; form(`Send ${asset}`, `<label>To</label><input id="wt" placeholder="account name" value="${esc(to || '')}">${amountF(asset === 'HD' ? W.dollars : W.honey, asset)}<label>Memo <small>public, optional</small></label><input id="wm" maxlength="200">`,
+      async () => { await api('wallet/transfer', { body: { to: $('#wt').value, amount: +$('#wa').value, asset, memo: $('#wm').value } }); done('Sent!'); }); }
+    if (k === 'powerup') form('Power up', amountF(W.honey, 'HONEY') + '<p class="dim">Honey Power makes your votes stronger. Powering it down later takes 13 weeks.</p>', async () => { await api('wallet/powerup', { body: { amount: +$('#wa').value } }); done('Powered up!'); });
+    if (k === 'powerdown') { if (W.powerDown) { if (confirm('Stop the power down?')) api('wallet/powerdown', { body: { amount: 0 } }).then(() => done('Power down stopped')); return; }
+      form('Power down', amountF(W.power, 'HP') + '<p class="dim">You get 1/13 back as HONEY every week for 13 weeks. Your votes get weaker as it goes.</p>', async () => { await api('wallet/powerdown', { body: { amount: +$('#wa').value } }); done('Power down started'); }); }
+    if (k === 'convert') form('Convert Honey Dollars to HONEY', amountF(W.dollars, 'HD'), async () => { await api('wallet/convert', { body: { amount: +$('#wa').value } }); done('Converted'); });
+    if (k === 'deposit') form('Move to savings', amountF(W.dollars, 'HD'), async () => { await api('wallet/savings', { body: { action: 'deposit', amount: +$('#wa').value } }); done('Moved to savings'); });
+    if (k === 'withdraw') form('Withdraw from savings', amountF(W.savings, 'HD') + '<p class="dim">Arrives in your Honey Dollars after 3 days.</p>', async () => { await api('wallet/savings', { body: { action: 'withdraw', amount: +$('#wa').value } }); done('Withdrawal started'); });
+  });
+  if (to && mine) $('[data-w="transfer"]').click();
+}
+
+// ---------- communities, tags, notifications, search ----------
+async function communities() {
+  const { communities: list } = await api('communities');
+  $('#view').innerHTML = `<div class="narrow"><div class="row between"><h1>Communities</h1>${me ? '<button class="btn go" id="cnew">Create a community</button>' : ''}</div><input id="cq" type="search" placeholder="Find a community"><div id="cl"></div></div>`;
+  const draw = q => { $('#cl').innerHTML = list.filter(c => !q || (c.title + c.about).toLowerCase().includes(q.toLowerCase())).map(c => `<div class="card crow"><span class="dot big" style="--h:${c.hue}"></span><div><a href="/c/${c.id}" data-nav><b>${esc(c.title)}</b></a><p class="dim">${esc(c.about)}</p><small class="dim">${c.subs} members · ${c.posts} posts</small></div><button class="btn small ${c.subscribed ? 'ghost' : 'go'}" data-sub="${c.id}">${c.subscribed ? 'Joined ✓' : 'Join'}</button></div>`).join('') || '<div class="card empty">No communities yet.</div>';
+    $$('[data-sub]').forEach(b => b.onclick = async () => { if (need()) return; const j = await api(`community/${b.dataset.sub}/subscribe`, { body: {} }); const c = list.find(x => x.id === b.dataset.sub); c.subscribed = j.subscribed; c.subs += j.subscribed ? 1 : -1; refreshMe(); draw($('#cq').value); }); };
+  $('#cq').oninput = e => draw(e.target.value); draw('');
+  if ($('#cnew')) $('#cnew').onclick = () => { modal(`<h3>Create a community</h3><label>Name</label><input id="cn" maxlength="40"><label>About</label><textarea id="ca" rows="3" maxlength="300"></textarea><label>Rules <small>one per line</small></label><textarea id="cr" rows="4" maxlength="2000"></textarea><div class="row" style="margin-top:14px"><button class="btn go" id="cok">Create</button><button class="btn ghost" onclick="closeModal()">Cancel</button></div>`);
+    $('#cok').onclick = async () => { try { const j = await api('community', { body: { title: $('#cn').value, about: $('#ca').value, rules: $('#cr').value } }); closeModal(); await refreshMe(); go('/c/' + j.id); } catch (e) { toast(e.message); } }; };
+}
+async function tags() { const { tags: t } = await api('tags'); $('#view').innerHTML = `<div class="narrow"><h1>Tags</h1><div class="card"><table class="tt"><thead><tr><th>Tag</th><th>Posts</th><th>Pending payouts</th></tr></thead><tbody>${t.map(x => `<tr><td><a href="/trending/${x.tag}" data-nav>#${esc(x.tag)}</a></td><td>${x.posts}</td><td>${money(x.payout)}</td></tr>`).join('')}</tbody></table></div></div>`; }
+async function notifications() {
+  if (need()) return; const { notes } = await api('notifications'); me.unread = 0; header();
+  const txt = n => ({ vote: `upvoted your post (${n.pct}%)`, reply: 'replied to you', mention: 'mentioned you', follow: 'started following you', reblog: 'reblogged your post', newpost: 'published a new post', transfer: `sent you ${amt(n.amount)} ${n.asset}`, payout: `Your post paid out ${amt(n.amount)}` }[n.type] || n.type);
+  $('#view').innerHTML = `<div class="narrow"><h1>Notifications</h1><div class="card">${notes.map(n => `<div class="hrow ${n.read ? '' : 'unread'}"><span>${n.from ? userLink(n.from) + ' ' : ''}${txt(n)}${n.title ? ` · <a href="#" data-goto="${n.link}">${esc(n.title)}</a>` : ''}</span><small class="dim">${ago(n.at)}</small></div>`).join('') || '<p class="dim">No notifications yet.</p>'}</div></div>`;
+  $$('[data-goto]').forEach(a => a.onclick = async e => { e.preventDefault(); const { post } = await api('post/' + a.dataset.goto); go(postUrl(post)); });
+}
+async function search() {
+  const q = new URLSearchParams(location.search).get('q') || ''; $('#sq').value = q;
+  const r = await api('search?q=' + encodeURIComponent(q));
+  $('#view').innerHTML = `<div class="narrow"><h1>Results for “${esc(q)}”</h1>${r.users.length ? `<h3>People</h3>${r.users.map(u => `<div class="card urow">${av(u.name, u.hue, u.avatar)}<div>${userLink(u.name, u.rep)} <b>${esc(u.display)}</b><br><small class="dim">${esc(u.about)}</small></div></div>`).join('')}` : ''}
+    ${r.communities.length ? `<h3>Communities</h3>${r.communities.map(c => `<div class="card crow"><span class="dot big" style="--h:${c.hue}"></span><a href="/c/${c.id}" data-nav><b>${esc(c.title)}</b></a><small class="dim">${c.subs} members</small></div>`).join('')}` : ''}
+    <h3>Posts</h3><div id="sl">${r.posts.map(card).join('') || '<p class="dim">No posts match.</p>'}</div></div>`;
+  bindVotes($('#sl'), r.posts, null);
+}
+$('#sf').onsubmit = e => { e.preventDefault(); const q = $('#sq').value.trim(); if (q) go('/search?q=' + encodeURIComponent(q)); };
+
+// ---------- auth + header ----------
+function login() {
+  $('#view').innerHTML = `<div class="card authc"><h1>Welcome to Honeycomb</h1><p class="dim">Write, vote and earn together. New accounts get some Honey Power so your votes count from day one.</p>
+    <form id="af"><label>Display name <small>new accounts</small></label><input id="ad" maxlength="40" autocomplete="name"><label>Account name</label><input id="au" maxlength="16" autocomplete="username" placeholder="lowercase, e.g. maya-writes"><label>Password <small>8+ characters</small></label><input id="ap" type="password" autocomplete="current-password">
+    <div class="row" style="margin-top:14px"><button class="btn go" id="li">Log in</button><button class="btn ghost" type="button" id="rg">Create account</button></div><p class="err" id="ae"></p></form></div>`;
+  const doIt = async path => { try { const j = await api(path, { body: { name: $('#au').value.trim().toLowerCase(), password: $('#ap').value, display: $('#ad').value } }); token = j.token; localStorage.setItem('hc_token', token); me = j.me; header(); go(path === 'register' ? '/communities' : '/trending'); if (path === 'register') toast('Welcome! Join a few communities to fill your feed.'); } catch (e) { $('#ae').textContent = e.message; } };
+  $('#af').onsubmit = e => { e.preventDefault(); doIt('login'); }; $('#rg').onclick = () => doIt('register');
+}
+async function refreshMe() { if (token) try { me = await api('me'); } catch (_) { me = null; } header(); }
+function header() {
+  $('#right').innerHTML = me ? `<a class="btn go small" href="/write" data-nav>✍️ Write</a><a class="bell" href="/notifications" data-nav aria-label="Notifications">🔔${me.unread ? `<b>${me.unread}</b>` : ''}</a>
+    <button class="mebtn" id="mb" aria-label="Account menu">${av(me.name, me.hue, me.avatar, 'sm')}</button>` : `<a class="btn ghost small" href="/login" data-nav>Log in</a><a class="btn go small" href="/login" data-nav>Sign up</a>`;
+  if ($('#mb')) $('#mb').onclick = e => { e.stopPropagation(); if ($('.menu')) return $('.menu').remove();
+    document.body.insertAdjacentHTML('beforeend', `<div class="menu"><div class="mhead"><b>@${esc(me.name)}</b><small>Rep ${me.rep} · VP ${me.mana}%</small></div><a href="/@${me.name}" data-nav>My blog</a><a href="/feed" data-nav>My feed</a><a href="/@${me.name}/wallet" data-nav>Wallet</a><a href="/notifications" data-nav>Notifications</a><button id="lo">Log out</button></div>`);
+    $('#lo').onclick = async () => { try { await api('logout', { body: {} }); } catch (_) {} token = ''; localStorage.removeItem('hc_token'); me = null; header(); go('/'); }; };
+}
+document.addEventListener('click', e => { if (!e.target.closest('.menu,#mb')) $('.menu')?.remove(); if (!e.target.closest('.pop,[data-up],[data-down]')) $('.pop')?.remove(); });
+
+// ---------- router ----------
+function go(p) { history.pushState(null, '', p); route(); }
+function route() {
+  const p = decodeURIComponent(location.pathname); closeModal(); $('.menu')?.remove(); $('.pop')?.remove();
+  $$('nav.main a').forEach(a => a.classList.toggle('on', p.startsWith(a.getAttribute('href').replace('/trending', '/trending'))));
+  let m; const page =
+    p === '/' ? () => feed('trending') :
+    (m = p.match(/^\/(trending|hot|created|payout)(?:\/([a-z0-9-]+))?$/)) ? () => feed(m[1], m[2] || '') :
+    p === '/feed' ? () => me ? feed('feed') : login() :
+    (m = p.match(/^\/c\/([\w-]+)(?:\/(trending|hot|created|payout))?$/)) ? () => feed(m[2] || 'trending', '', m[1]) :
+    (m = p.match(/^\/@([a-z0-9-]+)\/(wallet|posts|comments|replies|followers|following)$/)) ? () => profile(m[1], m[2]) :
+    (m = p.match(/^\/@([a-z0-9-]+)\/([\w-]+)$/)) ? () => postPage(m[1], m[2]) :
+    (m = p.match(/^\/@([a-z0-9-]+)$/)) ? () => profile(m[1]) :
+    ({ '/write': write, '/communities': communities, '/tags': tags, '/notifications': notifications, '/search': search, '/login': login })[p] || (() => { $('#view').innerHTML = '<div class="card empty">Page not found. <a href="/" data-nav>Go home</a></div>'; });
+  Promise.resolve().then(page).catch(e => { $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; });
+  if (!location.hash) scrollTo(0, 0);
+}
+document.addEventListener('click', e => { const a = e.target.closest('a[data-nav]'); if (a && !e.metaKey && !e.ctrlKey && a.getAttribute('href')[0] === '/') { e.preventDefault(); go(a.getAttribute('href')); } });
+window.onpopstate = route;
+(async () => { try { INFO = await api('info'); } catch (_) {} await refreshMe(); route(); setInterval(() => me && refreshMe(), 60000); })();

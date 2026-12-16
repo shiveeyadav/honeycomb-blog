@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Honeycomb — write, vote and earn together</title>
+<meta name="description" content="A community blogging platform where good posts and good curators earn rewards.">
+<meta name="theme-color" content="#161821">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;0,8..60,700;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" data-nav aria-label="Honeycomb home"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2l12 7v14l-12 7-12-7V9z" fill="#f2b53a"/><path d="M16 9l6 3.5v7L16 23l-6-3.5v-7z" fill="#161821"/></svg><span>Honeycomb</span></a>
+  <nav class="main"><a href="/trending" data-nav>Posts</a><a href="/communities" data-nav>Communities</a><a href="/tags" data-nav>Tags</a></nav>
+  <form class="search" id="sf" role="search"><input id="sq" type="search" placeholder="Search posts, people, communities" aria-label="Search"></form>
+  <div class="right" id="right"></div>
+</header>
+<main id="view" tabindex="-1"></main>
+<div class="modal" id="modal" hidden><div class="mcard" id="mcard" role="dialog" aria-modal="true"></div></div>
+<div class="toast" id="toast" role="status"></div>
+<script src="/md.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
