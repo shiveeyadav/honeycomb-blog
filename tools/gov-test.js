@@ -1,0 +1,24 @@
+// Delegation, RC, beneficiaries, promoted, witnesses, proposals: node tools/gov-test.js (server :3955, SEED_DEMO=1 PAYOUT_DAYS=0.0003)
+const B='http://localhost:3955/api/'; let pass=0,fail=0;
+const mk=T=>async(p,o={})=>{const r=await fetch(B+p,{method:o.method||(o.body?'POST':'GET'),headers:{'Content-Type':'application/json',...(T?{Authorization:'Bearer '+T}:{})},body:o.body?JSON.stringify(o.body):undefined});return {s:r.status,j:await r.json()}};
+const ok=(n,c,i='')=>{c?pass++:fail++; console.log((c?'PASS ':'FAIL ')+n+(i?' — '+i:''))}; const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+(async()=>{ const s=Date.now()%1e5, A='gov'+s, Bn='ben'+s, pub=mk();
+ const a=mk((await pub('register',{body:{name:A,password:'password1'}})).j.token), b=mk((await pub('register',{body:{name:Bn,password:'password1'}})).j.token);
+ let r=await a('me'); ok('rc shown',r.j.rc===100);
+ r=await a('wallet/delegate',{body:{to:Bn,amount:20}}); ok('delegate',r.s===200);
+ r=await pub('wallet/'+Bn); ok('delegatee effective power up',r.j.effective===70,String(r.j.effective));
+ r=await pub('wallet/'+A); ok('delegator effective power down',r.j.effective===30&&r.j.delegationsOut.length===1);
+ r=await a('wallet/delegate',{body:{to:Bn,amount:999}}); ok('over-delegate blocked',r.s===400);
+ r=await a('wallet/delegate',{body:{to:Bn,amount:0}}); r=await pub('wallet/'+A); ok('undelegate returns in 5 days',r.j.effective===30&&r.j.returning.length===1);
+ r=await a('post',{body:{title:'Shared reward post',body:'hello',tags:'test',beneficiaries:[{account:Bn,pct:50}]}}); const P=r.j.post; ok('post with beneficiary',P.beneficiaries.length===1);
+ r=await a('post',{body:{title:'Too much',body:'x',beneficiaries:[{account:Bn,pct:150}]}}); ok('beneficiary cap',r.s===400);
+ r=await b('post/'+P.id+'/vote',{body:{weight:100}}); r=await a('me'); ok('rc used',r.j.rc<100,String(r.j.rc));
+ r=await pub('witnesses'); ok('demo witnesses',r.j.witnesses.length===2);
+ r=await a('witness',{body:{url:'My node in Mumbai'}}); r=await b('witness/'+A+'/vote',{body:{}}); ok('witness vote',r.j.voted&&r.j.left===29);
+ r=await pub('witnesses'); ok('witness ranked by HP',r.j.witnesses.find(w=>w.name===A).votes>0);
+ r=await a('proposal',{body:{title:'Build a mobile app',daily:5,days:10}}); ok('proposal needs 10 HD',r.s===400);
+ console.log('waiting for payout…'); await sleep(32000);
+ r=await pub('wallet/'+Bn); ok('beneficiary paid',r.j.rewards.some(x=>x.kind==='beneficiary'),JSON.stringify(r.j.rewards.slice(0,3)));
+ r=await pub('feed/promoted'); ok('promoted feed',Array.isArray(r.j.posts));
+ r=await pub('proposals'); ok('return proposal exists',r.j.proposals.some(p=>p.isReturn)&&r.j.fund>0);
+ console.log('pass',pass,'fail',fail); })();
