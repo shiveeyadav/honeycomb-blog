@@ -1,3 +1,4 @@
+[hidden]{display:none!important}
 :root{--ink:#161821;--ink2:#2a2d3a;--honey:#f2b53a;--honey2:#d9951a;--bg:#f6f5f2;--card:#fff;--line:#e4e1da;--text:#1c1d24;--dim:#6b6d78;--red:#d6455d;--green:#2f9e6a;--r:14px;
   --ui:Manrope,system-ui,-apple-system,Segoe UI,sans-serif;--read:'Source Serif 4',Georgia,serif}
 *{box-sizing:border-box}html,body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 var(--ui)}
