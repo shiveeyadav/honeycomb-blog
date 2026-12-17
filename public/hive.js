@@ -144,18 +144,19 @@
       if (needLogin()) return; const k = b.dataset.hv || b.dataset.hd, p = find(k), down = !!b.dataset.hd; if (!p) return;
       const cur = voted(p); let w = down ? -10000 : 10000;
       if (cur === Math.sign(w)) w = 0; // tapping again removes the vote
-      else if (!down) { const pct = await pickWeight(); if (pct === null) return; w = pct * 100; }
-      try { await kcall('requestVote', user(), p.permlink, p.author, w); toast(w === 0 ? 'Vote removed' : down ? 'Downvoted' : `Upvoted ${w / 100}%`);
+      else { const pct = await pickWeight(down); if (pct === null) return; w = (down ? -pct : pct) * 100; }
+      try { await kcall('requestVote', user(), p.permlink, p.author, w); toast(w === 0 ? 'Vote removed' : down ? `Downvoted ${-w / 100}%` : `Upvoted ${w / 100}%`);
         const np = await rpc('bridge.get_post', { author: p.author, permlink: p.permlink, observer: user() }); Object.assign(p, np);
         b.closest('.vbar').outerHTML = vbar(p); bind(scope, list); } catch (e) { toast(e.message); }
     });
     scope.querySelectorAll('[data-hp]').forEach(b => b.onclick = () => payoutPop(b, find(b.dataset.hp)));
   }
-  function pickWeight() {
-    return new Promise(res => { const last = +localStorage.getItem('hc_hive_w') || 100;
-      modal(`<h3>Upvote</h3><p class="dim">How strong? Stronger votes give more reward and use more of your voting power.</p><input type="range" id="vw" min="1" max="100" value="${last}"><p class="big" id="vwo">${last}%</p><div class="row"><button class="btn go" id="vok">Vote</button><button class="btn ghost" id="vx">Cancel</button></div>`);
+  function pickWeight(down = false) {
+    const key = down ? 'hc_hive_dw' : 'hc_hive_w';
+    return new Promise(res => { const last = +localStorage.getItem(key) || 100;
+      modal(`<h3>${down ? 'Downvote' : 'Upvote'}</h3><p class="dim">${down ? 'Downvotes lower the rewards of a post you think is spam, plagiarism or overpaid. They use your separate downvote power.' : 'How strong? Stronger votes give more reward and use more of your voting power.'}</p><input type="range" id="vw" min="1" max="100" value="${last}"><p class="big" id="vwo">${last}%</p><div class="row"><button class="btn go" id="vok">Vote</button><button class="btn ghost" id="vx">Cancel</button></div>`);
       $('#vw').oninput = () => { $('#vwo').textContent = $('#vw').value + '%'; };
-      $('#vok').onclick = () => { localStorage.setItem('hc_hive_w', $('#vw').value); closeModal(); res(+$('#vw').value); }; $('#vx').onclick = () => { closeModal(); res(null); }; });
+      $('#vok').onclick = () => { localStorage.setItem(key, $('#vw').value); closeModal(); res(+$('#vw').value); }; $('#vx').onclick = () => { closeModal(); res(null); }; });
   }
   function payoutPop(b, p) {
     if (!p) return; $('.pop')?.remove(); const r = b.getBoundingClientRect(), paid = p.is_paidout;
