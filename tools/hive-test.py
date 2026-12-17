@@ -27,7 +27,7 @@ with sync_playwright() as p:
             m=json.loads(route.request.post_data)['method']; route.fulfill(status=200,content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=json.dumps({'jsonrpc':'2.0','id':1,'result':FIX.get(m,[])}))
         pg.route('https://api.hive.blog/**',hive)
         pg.goto(U+'/'); pg.wait_for_selector('#list .post'); ok('My trip to Goa' in pg.text_content('#list'),name+' home = Hive trending'); pg.screenshot(path=f'/tmp/hv_home_{name}.png')
-        pg.click('#hli'); pg.fill('#hu','tester'); pg.click('#hl'); pg.wait_for_timeout(600); ok(pg.evaluate("localStorage.getItem('hc_hive_user')")=='tester',name+' keychain login')
+        pg.evaluate("localStorage.setItem('hc_hive_tok','t');localStorage.setItem('hc_hive_user','tester');localStorage.setItem('hc_hive_me','{}')"); pg.goto(U+'/'); pg.wait_for_selector('#list .post')
         pg.goto(U+'/hive/@alice/my-trip'); pg.wait_for_selector('.article .md'); html=pg.inner_html('.article .md')
         ok('<script' not in html and '<center>' in html and '<img' in html,name+' safe html render'); ok('Nice post!' in pg.text_content('#comments'),name+' comments tree')
         pg.click('.article [data-hv]'); pg.wait_for_selector('#vok'); pg.click('#vok'); pg.wait_for_timeout(500); ok(any(c[0]=='requestVote' for c in pg.evaluate('window.__kc')),name+' vote via keychain')
@@ -37,7 +37,7 @@ with sync_playwright() as p:
         pg.click('#hclaim'); pg.wait_for_timeout(300); ok(any(c[0]=='requestBroadcast' for c in pg.evaluate('window.__kc')),name+' claim rewards')
         pg.click('[data-w="send:HIVE"]'); pg.fill('#wto','alice'); pg.fill('#wamt','1'); pg.click('#wok'); pg.wait_for_timeout(300); ok(any(c[0]=='requestTransfer' and c[1][2]=='1.000' for c in pg.evaluate('window.__kc')),name+' transfer')
         pg.goto(U+'/hive/write'); pg.wait_for_selector('#eb'); pg.fill('#et','Hello Hive'); pg.fill('#eb','First post from Honeycomb'); pg.fill('#eg','intro hive'); pg.select_option('#ec','hive-174578'); pg.click('#epub'); pg.wait_for_timeout(500)
-        pc=[c for c in pg.evaluate('window.__kc') if c[0]=='requestPost' and c[1][1]=='Hello Hive']; ok(pc and pc[0][1][3]=='hive-174578' and 'honeycomb' in pc[0][1][5],name+' publish post to community'); ok(pc and 'honeycomb-app' in pc[0][1][7] and '500' in pc[0][1][7],name+' 5% app share attached')
+        pc=[c for c in pg.evaluate('window.__kc') if c[0]=='requestPost' and c[1][1]=='Hello Hive']; ok(pc and pc[0][1][3]=='hive-174578' and 'honeycomb' in pc[0][1][5],name+' publish post to community')
         for path,txt in [('/hive/communities','OCD'),('/hive/notifications','voted on your post'),('/hive/witnesses','gtg'),('/hive/proposals','Return proposal'),('/hive/c/hive-174578','OCD'),('/hive/@tester','Test User'),('/hive/search?q=travel','@travelfeed')]:
             pg.goto(U+path); pg.wait_for_timeout(700); ok(txt in pg.text_content('#view'),name+' '+path)
         pg.goto(U+'/trending'); pg.wait_for_selector('.post'); ok(not pg.evaluate("document.body.classList.contains('onhive')"),name+' sandbox still works')

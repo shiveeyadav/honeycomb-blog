@@ -19,7 +19,24 @@
     throw new Error('The Hive network is not answering right now. Try again in a moment. (' + (last && last.message) + ')');
   }
   const H = window.HIVE = { rpc };
-  const user = () => localStorage.getItem('hc_hive_user') || '';
+  const user = () => (localStorage.getItem('hc_hive_tok') && localStorage.getItem('hc_hive_user')) || '';
+  const ME = () => { try { return JSON.parse(localStorage.getItem('hc_hive_me') || '{}'); } catch (_) { return {}; } };
+  async function hapi(path, opts = {}) { // Honeycomb's own member API (invites, referrals)
+    const r = await fetch('/api/hive/' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', 'X-Hive-Token': localStorage.getItem('hc_hive_tok') || '' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+    const j = await r.json().catch(() => ({})); if (r.status === 401 && path !== 'login') { ['hc_hive_tok', 'hc_hive_user', 'hc_hive_me'].forEach(k => localStorage.removeItem(k)); }
+    if (!r.ok) { const e = new Error(j.error || 'Something went wrong'); e.data = j; throw e; } return j;
+  }
+  const INF = () => (typeof INFO !== 'undefined' ? INFO : {});
+  // Reward split for everything you post through Honeycomb: your inviter gets their share forever, and the app gets its share.
+  async function shares() {
+    const me = ME(), out = [], I = INF();
+    if (me.inviter && me.inviter !== user() && me.refPct > 0) out.push({ account: me.inviter, weight: Math.round(me.refPct * 100) });
+    if (I.hiveBeneficiary && I.hiveBeneficiaryPct > 0 && I.hiveBeneficiary !== user() && !out.some(x => x.account === I.hiveBeneficiary)) out.push({ account: I.hiveBeneficiary, weight: Math.round(I.hiveBeneficiaryPct * 100) });
+    if (out.length) { const ex = await rpc('condenser_api.get_accounts', [out.map(x => x.account)]).catch(() => null); if (ex) { const ok = new Set(ex.map(a => a.name)); for (let i = out.length - 1; i >= 0; i--) if (!ok.has(out[i].account)) out.splice(i, 1); } }
+    return out.sort((a, b) => (a.account < b.account ? -1 : 1)); // Hive needs them in name order
+  }
+  const optsFor = async (permlink, payout = '50') => JSON.stringify({ author: user(), permlink, max_accepted_payout: payout === '0' ? '0.000 HBD' : '1000000.000 HBD', percent_hbd: payout === '100' ? 0 : 10000, allow_votes: true, allow_curation_rewards: true, extensions: (b => (b.length ? [[0, { beneficiaries: b }]] : []))(await shares()) });
+  H.shares = shares;
   const kc = () => window.hive_keychain;
   const tdate = s => Date.parse(String(s).endsWith('Z') ? s : s + 'Z');
   const num = s => parseFloat(String(s || '0')) || 0;
@@ -59,32 +76,39 @@
   }
   const kcall = (fn, ...args) => new Promise((res, rej) => { if (needKeychain()) return rej(new Error('Hive Keychain is not installed.')); kc()[fn](...args, r => r && r.success ? res(r) : rej(new Error((r && (r.message || r.error)) || 'Cancelled in Keychain'))); });
   function needLogin() { if (user()) return false; login(); return true; }
-  function login() {
-    modal(`<h3>Log in with Hive</h3><p class="dim">Use your Hive account. You will confirm in Hive Keychain; no password is typed here.</p>
+  function login(code = '') { if (typeof code !== 'string') code = '';
+    const I = INF();
+    modal(`<h3>Log in with Hive</h3><p class="dim">Honeycomb is invite-only: members join with an invite link. You confirm in Hive Keychain; no password is typed here.</p>
       <label class="lab">Hive username <input id="hu" type="text" autocomplete="username" placeholder="yourname" maxlength="16"></label>
+      ${code ? '' : `<details class="small"><summary>I have an invite link</summary><label class="lab">Invite link or code <input id="hcode" type="text" placeholder="https://…/hive/join/…"></label></details>`}
       <div class="row"><button class="btn go" id="hl">Log in with Keychain</button><button class="btn ghost" id="hx">Cancel</button></div>
-      <p class="dim small">New to Hive? <a href="https://ecency.com/signup" target="_blank" rel="noopener">Create a free Hive account</a>, then come back.</p>`);
+      <p class="dim small" id="hmsg"></p>`);
     $('#hx').onclick = closeModal;
     $('#hl').onclick = async () => {
       const u = $('#hu').value.trim().toLowerCase().replace(/^@/, ''); if (!/^[a-z][a-z0-9.-]{2,15}$/.test(u)) return toast('Type your Hive username.');
+      const c = code || ($('#hcode') ? $('#hcode').value.trim().split('/').pop() : '');
       try { const acc = await rpc('condenser_api.get_accounts', [[u]]); if (!acc.length) return toast('No Hive account called @' + u);
-        await kcall('requestSignBuffer', u, `Log in to Honeycomb as @${u} at ${new Date().toISOString()}`, 'Posting');
-        localStorage.setItem('hc_hive_user', u); closeModal(); toast('Logged in as @' + u); hHeader(); hRoute(); } catch (e) { toast(e.message); }
+        const { nonce } = await hapi('challenge', { body: {} });
+        const r = await kcall('requestSignBuffer', u, `Log in to Honeycomb as @${u} (${nonce})`, 'Posting');
+        const j = await hapi('login', { body: { user: u, nonce, sig: r.result, invite: c } });
+        localStorage.setItem('hc_hive_tok', j.token); localStorage.setItem('hc_hive_user', u); localStorage.setItem('hc_hive_me', JSON.stringify(j));
+        closeModal(); toast(j.inviter && c ? `Welcome to Honeycomb! You were invited by @${j.inviter}.` : 'Logged in as @' + u); if (location.pathname.startsWith('/hive/join')) history.replaceState(null, '', '/hive'); hHeader(); hRoute();
+      } catch (e) { if (e.data && e.data.needInvite) $('#hmsg').innerHTML = `<b>${esc(e.message)}</b><br>Already have a link? Open it, or paste it under “I have an invite link”.`; else toast(e.message); }
     };
   }
-  H.logout = () => { localStorage.removeItem('hc_hive_user'); hHeader(); hRoute(); };
+  H.logout = () => { hapi('logout', { body: {} }).catch(() => {}); ['hc_hive_tok', 'hc_hive_user', 'hc_hive_me'].forEach(k => localStorage.removeItem(k)); hHeader(); hRoute(); };
 
   // ---------- page frame ----------
-  const side = () => `<div class="card side"><a href="/hive" data-nav>🔥 Trending</a><a href="/hive/created" data-nav>🆕 New</a><a href="/hive/hot" data-nav>🌶️ Hot</a>${user() ? `<a href="/hive/feed" data-nav>🏠 My feed</a><a href="/hive/@${user()}" data-nav>👤 My blog</a><a href="/hive/@${user()}/wallet" data-nav>👛 Wallet</a><a href="/hive/notifications" data-nav>🔔 Notifications</a>` : ''}<a href="/hive/communities" data-nav>🐝 Communities</a><a href="/hive/witnesses" data-nav>🛡️ Witnesses</a><a href="/hive/proposals" data-nav>🗳️ Proposals</a></div>
+  const side = () => `<div class="card side"><a href="/hive" data-nav>🔥 Trending</a><a href="/hive/created" data-nav>🆕 New</a><a href="/hive/hot" data-nav>🌶️ Hot</a>${user() ? `<a href="/hive/feed" data-nav>🏠 My feed</a><a href="/hive/@${user()}" data-nav>👤 My blog</a><a href="/hive/@${user()}/wallet" data-nav>👛 Wallet</a><a href="/hive/notifications" data-nav>🔔 Notifications</a><a href="/hive/invites" data-nav>🎟️ Invite friends</a>` : ''}<a href="/hive/communities" data-nav>🐝 Communities</a><a href="/hive/witnesses" data-nav>🛡️ Witnesses</a><a href="/hive/proposals" data-nav>🗳️ Proposals</a></div>
     <div class="card side hivenote"><b>⛓️ Real Hive blockchain</b><p class="dim small">Votes, posts and rewards here are real HIVE and HBD. Want to practise first? Try the <a href="/trending" data-nav style="display:inline;padding:0">Honeycomb sandbox</a> (no real money).</p></div>`;
   const frame = (main, right = '') => { $('#view').innerHTML = `<div class="layout"><aside class="left">${side()}</aside><section>${main}</section><aside class="right">${right}</aside></div>`; };
   function hHeader() {
     const r = $('#right'); if (!r || !document.body.classList.contains('onhive')) return;
     const u = user();
     r.innerHTML = u ? `<a class="btn go small" href="/hive/write" data-nav>✍️ Write</a><button class="avbtn" id="hmb" aria-label="Account menu"><img class="av sm" src="https://images.hive.blog/u/${u}/avatar/small" alt=""></button>` : `<button class="btn go small" id="hli">Log in with Hive</button>`;
-    if (u) $('#hmb').onclick = () => { $('.menu')?.remove(); document.body.insertAdjacentHTML('beforeend', `<div class="menu"><a href="/hive/@${u}" data-nav>@${u}</a><a href="/hive/@${u}/wallet" data-nav>Wallet</a><a href="/hive/notifications" data-nav>Notifications</a><a href="/hive/bookmarks" data-nav>Bookmarks</a><button id="hthm">${document.documentElement.classList.contains('dark') ? '☀️ Light mode' : '🌙 Dark mode'}</button><button id="hlo">Log out</button></div>`); $('#hlo').onclick = () => { $('.menu').remove(); H.logout(); };
+    if (u) $('#hmb').onclick = () => { $('.menu')?.remove(); document.body.insertAdjacentHTML('beforeend', `<div class="menu"><a href="/hive/@${u}" data-nav>@${u}</a><a href="/hive/@${u}/wallet" data-nav>Wallet</a><a href="/hive/notifications" data-nav>Notifications</a><a href="/hive/bookmarks" data-nav>Bookmarks</a><a href="/hive/invites" data-nav>Invite friends</a><button id="hthm">${document.documentElement.classList.contains('dark') ? '☀️ Light mode' : '🌙 Dark mode'}</button><button id="hlo">Log out</button></div>`); $('#hlo').onclick = () => { $('.menu').remove(); H.logout(); };
       $('#hthm').onclick = () => { const d = document.documentElement.classList.toggle('dark'); try { localStorage.setItem('hc_theme', d ? 'dark' : 'light'); } catch (_) {} $('.menu')?.remove(); }; };
-    else $('#hli').onclick = login;
+    else $('#hli').onclick = () => login();
   }
   H.header = hHeader;
 
@@ -179,10 +203,10 @@
     bind($('#view'), all);
     const box = k => { const el = document.querySelector(`[data-rb="${k}"]`); if (!el) return;
       el.innerHTML = user() ? `<textarea rows="3" placeholder="Write a reply…" maxlength="20000"></textarea><div class="row"><button class="btn go small">Reply</button></div>` : `<button class="btn small" data-li>Log in with Hive to reply</button>`;
-      const li = el.querySelector('[data-li]'); if (li) { li.onclick = login; return; }
+      const li = el.querySelector('[data-li]'); if (li) { li.onclick = () => login(); return; }
       el.querySelector('button').onclick = async () => { const t = el.querySelector('textarea').value.trim(); if (!t) return; const [pa, pp] = k.split('/');
         const pl = ('re-' + pa + '-' + Date.now().toString(36)).toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 255);
-        try { await kcall('requestPost', user(), '', t, pp, pa, JSON.stringify({ app: 'honeycomb/1.0', format: 'markdown', tags: tags.slice(0, 1) }), pl, ''); toast('Reply posted to Hive'); setTimeout(() => hPost(author, permlink), 3500); } catch (e) { toast(e.message); } }; };
+        try { await kcall('requestPost', user(), '', t, pp, pa, JSON.stringify({ app: 'honeycomb/1.0', format: 'markdown', tags: tags.slice(0, 1) }), pl, await optsFor(pl)); toast('Reply posted to Hive'); setTimeout(() => hPost(author, permlink), 3500); } catch (e) { toast(e.message); } }; };
     box(keyOf(P)); $$('[data-hr]').forEach(b => b.onclick = () => box(b.dataset.hr));
     $('#hbm').onclick = () => { const m = JSON.parse(localStorage.getItem('hc_hive_marks') || '[]'), k = keyOf(P), i = m.indexOf(k); if (i >= 0) m.splice(i, 1); else m.unshift(k); localStorage.setItem('hc_hive_marks', JSON.stringify(m.slice(0, 300))); $('#hbm').textContent = i >= 0 ? '🔖 Save' : '🔖 Saved'; };
     $('#hrb').onclick = async () => { if (needLogin()) return; try { await kcall('requestCustomJson', user(), 'follow', 'Posting', JSON.stringify(['reblog', { account: user(), author: P.author, permlink: P.permlink }]), 'Reblog'); toast('Reblogged to your blog'); } catch (e) { toast(e.message); } };
@@ -260,12 +284,13 @@
       <textarea id="eb" rows="18" placeholder="Tell your story… (Markdown works)">${esc(draft.body || '')}</textarea>
       <input id="eg" type="text" placeholder="Tags (up to 8, separated by spaces)" value="${esc(draft.tags || '')}">
       ${P ? '' : `<div class="row"><label class="lab">Post in <select id="ec"><option value="">My blog</option>${subs.map(([id, title]) => `<option value="${id}">${esc(title)}</option>`).join('')}</select></label>
-        <label class="lab">Rewards <select id="ep"><option value="50">50% HBD / 50% HP</option><option value="100">100% Hive Power</option><option value="0">Decline payout</option></select></label></div>${typeof INFO !== 'undefined' && INFO.hiveBeneficiary && INFO.hiveBeneficiaryPct > 0 ? `<p class="dim small">${INFO.hiveBeneficiaryPct}% of this post's rewards go to @${esc(INFO.hiveBeneficiary)} to keep Honeycomb running.</p>` : ''}`}
+        <label class="lab">Rewards <select id="ep"><option value="50">50% HBD / 50% HP</option><option value="100">100% Hive Power</option><option value="0">Decline payout</option></select></label></div><p class="dim small" id="eshare"></p>`}
       <div class="row"><button class="btn go" id="epub">${P ? 'Save changes' : 'Publish to Hive'}</button><span class="dim" id="esaved"></span></div>
       <input type="file" id="eimg" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden></div>
       <div class="ecol preview"><h3>Preview</h3><div class="md" id="epv"></div></div></div>`);
     const prev = () => { $('#epv').innerHTML = `<h1>${esc($('#et').value)}</h1>` + body($('#eb').value); if (!P) localStorage.setItem('hc_hive_draft', JSON.stringify({ title: $('#et').value, body: $('#eb').value, tags: $('#eg').value })); };
     ['#et', '#eb', '#eg'].forEach(s => $(s).addEventListener('input', prev)); prev();
+    if ($('#eshare')) shares().then(b => { const me = ME(); $('#eshare').innerHTML = b.length ? 'Reward split: ' + b.map(x => `${x.weight / 100}% to @${esc(x.account)}${x.account === me.inviter ? ' (invited you)' : ' (keeps Honeycomb running)'}`).join(' · ') + '. The rest is yours.' : ''; });
     const upImgs = async files => { for (const f of [...files].filter(x => /^image\//.test(x.type))) { const t = $('#eb'), mark = `![Uploading ${f.name || 'image'}…]()`; t.setRangeText(mark + '\n', t.selectionStart, t.selectionEnd, 'end'); prev();
       try { const r = await fetch('/api/image-hive', { method: 'POST', headers: { 'Content-Type': f.type, 'X-Hive-User': user() }, body: f }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Upload failed'); t.value = t.value.replace(mark, `![${(f.name || 'image').replace(/\.\w+$/, '').replace(/[[\]]/g, '')}](${j.url})`); } catch (e) { t.value = t.value.replace(mark + '\n', ''); toast(e.message); } prev(); } };
     $('#eup').onclick = () => $('#eimg').click(); $('#eimg').onchange = e => { upImgs(e.target.files); e.target.value = ''; };
@@ -279,10 +304,7 @@
       const meta = JSON.stringify({ tags: comm && !P ? [comm, ...tags].slice(0, 9) : tags.length ? tags : (P.json_metadata.tags || []), app: 'honeycomb/1.0', format: 'markdown', image: images });
       const permlink = P ? P.permlink : (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 200) || 'post') + '-' + Date.now().toString(36);
       let opts = '';
-      if (!P) { const pct = $('#ep').value, I = typeof INFO !== 'undefined' ? INFO : {}, bpct = I.hiveBeneficiaryPct || 0;
-        let ben = I.hiveBeneficiary; if (ben) { const ex = await rpc('condenser_api.get_accounts', [[ben]]).catch(() => [{}]); if (!ex.length) ben = null; } // only add the app's share if that Hive account really exists
-        opts = JSON.stringify({ author: user(), permlink, max_accepted_payout: pct === '0' ? '0.000 HBD' : '1000000.000 HBD', percent_hbd: pct === '100' ? 0 : 10000, allow_votes: true, allow_curation_rewards: true,
-          extensions: ben && bpct > 0 && ben !== user() ? [[0, { beneficiaries: [{ account: ben, weight: Math.round(bpct * 100) }] }]] : [] }); }
+      if (!P) opts = await optsFor(permlink, $('#ep').value);
       try { $('#epub').disabled = true; await kcall('requestPost', user(), title, text, parent, '', meta, permlink, opts);
         if (!P) localStorage.removeItem('hc_hive_draft'); toast(P ? 'Saved on Hive' : 'Published to Hive!'); setTimeout(() => go(`/hive/@${user()}/${permlink}`), 3500);
       } catch (e) { toast(e.message); $('#epub').disabled = false; }
@@ -329,6 +351,35 @@
       ${posts.length ? `<h3>Trending in #${esc(tag)}</h3>${posts.map(card).join('')}<a class="btn ghost" href="/hive/trending/${tag}" data-nav>More in #${esc(tag)}</a>` : ''}` || '<div class="card empty">Nothing found on Hive. Try a username, a community or a tag.</div>';
     bind($('#sr'), posts);
   }
+  // ---------- invites ----------
+  async function hJoin(code) {
+    const inv = await fetch('/api/hive/invite/' + encodeURIComponent(code)).then(r => r.json()).catch(() => ({}));
+    const I = INF();
+    if (user()) { frame(`<div class="card empty">You are already a member as @${esc(user())}. <a href="/hive" data-nav>Go to Honeycomb</a></div>`); return; }
+    frame(inv.valid ? `<div class="card joincard"><img class="av big" src="https://images.hive.blog/u/${esc(inv.inviter)}/avatar" alt=""><h1>@${esc(inv.inviter)} invited you to Honeycomb</h1>
+      <p>Honeycomb is an invite-only community on the Hive blockchain. Write, vote and earn real HIVE and HBD for your posts.</p>
+      <ol><li>Have a Hive account? Log in below with Hive Keychain.</li><li>No account yet? <a href="https://ecency.com/signup?referral=${esc(inv.inviter)}" target="_blank" rel="noopener">Create a free Hive account</a>, add it to <a href="https://hive-keychain.com" target="_blank" rel="noopener">Hive Keychain</a>, then come back to this link.</li></ol>
+      <p class="dim small">As a thank-you, ${I.hiveReferralPct || 10}% of the author rewards of what you post on Honeycomb go to @${esc(inv.inviter)}.</p>
+      <button class="btn go" id="jl">Join with Hive Keychain</button></div>` : `<div class="card empty">This invite link was already used or is not valid. Ask the person who sent it for a new one.</div>`);
+    if ($('#jl')) $('#jl').onclick = () => login(code);
+  }
+  async function hInvites() {
+    if (needLogin()) return; frame('<h1 class="ftitle">Invite friends</h1><div id="il"><p class="dim pad">Loading…</p></div>');
+    const draw = async () => { const j = await hapi('invites'), base = location.origin + '/hive/join/';
+      $('#il').innerHTML = `<div class="card"><p>Honeycomb is invite-only. Each link lets one person join. <b>You get ${j.refPct}% of the author rewards of everything they post on Honeycomb, forever.</b></p><button class="btn go" id="inew">Create invite link</button></div>
+        <div class="card"><h3>Your unused links</h3>${j.codes.map(c => `<div class="hrow"><input class="wide" readonly value="${base + c.code}"><span class="row"><button class="btn small" data-cp="${base + c.code}">Copy</button><button class="btn small ghost" data-del="${c.code}">Delete</button></span></div>`).join('') || '<p class="dim">No links yet.</p>'}</div>
+        <div class="card"><h3>People you invited (${j.invited.length})</h3>${j.invited.map(x => `<div class="hrow"><a href="/hive/@${x.user}" data-nav>@${x.user}</a><small class="dim">joined ${ago(x.joined)}</small></div>`).join('') || '<p class="dim">Nobody yet. Share a link!</p>'}
+        <p class="dim small" id="iearn"></p></div>`;
+      $('#inew').onclick = async () => { try { const r = await hapi('invites', { body: {} }); const l = base + r.code; try { await navigator.clipboard.writeText(l); toast('Invite link copied'); } catch (_) { toast('Invite link created'); } draw(); } catch (e) { toast(e.message); } };
+      $$('[data-cp]').forEach(b => b.onclick = async () => { try { if (navigator.share) await navigator.share({ title: 'Join me on Honeycomb', url: b.dataset.cp }); else { await navigator.clipboard.writeText(b.dataset.cp); toast('Copied'); } } catch (_) {} });
+      $$('[data-del]').forEach(b => b.onclick = async () => { try { await hapi('invites/' + b.dataset.del, { method: 'DELETE' }); draw(); } catch (e) { toast(e.message); } });
+      if (j.invited.length) { // referral rewards received so far (Hive's comment_benefactor_reward)
+        const set = new Set(j.invited.map(x => x.user)); const hist = await rpc('condenser_api.get_account_history', [user(), -1, 500, '0', '9223372036854775808']).catch(() => []);
+        let hbd = 0, hive = 0, vests = 0; hist.forEach(([, h]) => { const d = h.op[1]; if (h.op[0] === 'comment_benefactor_reward' && set.has(d.author)) { hbd += num(d.hbd_payout); hive += num(d.hive_payout); vests += num(d.vesting_payout); } });
+        const hp = await vestsToHp(vests); if ($('#iearn')) $('#iearn').textContent = `Earned from your invites so far: ${fmt3(hbd)} HBD · ${fmt3(hive)} HIVE · ${fmt3(hp)} HP`; }
+    };
+    await draw();
+  }
   async function hBookmarks() {
     frame('<h1 class="ftitle">Saved posts</h1><div id="bl"><p class="dim pad">Loading…</p></div>');
     const marks = JSON.parse(localStorage.getItem('hc_hive_marks') || '[]').slice(0, 30);
@@ -347,7 +398,8 @@
       (m = p.match(/^\/hive\/@([a-z0-9.-]+)\/([\w-]+)$/)) ? () => hPost(m[1], m[2]) :
       (m = p.match(/^\/hive\/[\w-]+\/@([a-z0-9.-]+)\/([\w-]+)$/)) ? () => hPost(m[1], m[2]) : // hive.blog style /category/@author/permlink links
       (m = p.match(/^\/hive\/@([a-z0-9.-]+)$/)) ? () => hProfile(m[1]) :
-      ({ '/hive/write': hWrite, '/hive/communities': hCommunities, '/hive/notifications': hNotes, '/hive/witnesses': hWitnesses, '/hive/proposals': hProposals, '/hive/bookmarks': hBookmarks, '/hive/search': hSearch })[p] || (() => { throw new Error('Page not found.'); });
+      (m = p.match(/^\/hive\/join\/([\w-]{6,40})$/)) ? () => hJoin(m[1]) :
+      ({ '/hive/write': hWrite, '/hive/communities': hCommunities, '/hive/notifications': hNotes, '/hive/witnesses': hWitnesses, '/hive/proposals': hProposals, '/hive/bookmarks': hBookmarks, '/hive/search': hSearch, '/hive/invites': hInvites })[p] || (() => { throw new Error('Page not found.'); });
     return Promise.resolve().then(page).catch(e => { $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; });
   }
   H.route = hRoute;

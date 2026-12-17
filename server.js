@@ -150,6 +150,33 @@ if (process.env.SEED_DEMO && !Object.values(db.users).some(u => u.demo)) {
 db.witnesses = db.witnesses || {}; db.proposals = db.proposals || {}; db.drafts = db.drafts || {};
 if (process.env.SEED_DEMO && !Object.keys(db.witnesses).length) { for (const [w, url] of [['demo-bee', 'Demo witness: runs a node for the community'], ['demo-maker', 'Demo witness: backup node in Europe']]) if (db.users[w]) db.witnesses[w] = { name: w, url, created: Date.now(), demo: true, missed: 0 }; save(); }
 // ---------- http ----------
+// ---------- Hive members: invite-only, with referral rewards ----------
+// Login proves ownership of a Hive account: the browser's Hive Keychain signs a one-time message and we check that
+// signature against the account's public keys on the Hive blockchain. No private key ever reaches us.
+const HIVE_API = (process.env.HIVE_API || 'https://api.hive.blog,https://api.deathwing.me,https://api.openhive.network').split(',');
+const FOUNDERS = (process.env.HIVE_FOUNDERS || 'honeycomb-app').split(',').map(x => x.trim().toLowerCase()).filter(Boolean);
+const REF_PCT = Math.max(0, Math.min(30, +(process.env.HIVE_REFERRAL_PCT || 10)));
+db.hive = db.hive || { members: {}, codes: {}, sessions: {} };
+async function hiveRpc(method, params) {
+  let last; for (const u of HIVE_API) { try { const r = await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(10000) }); const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result; } catch (e) { last = e; } }
+  throw last || new Error('Hive is not answering');
+}
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function b58decode(str) { let n = 0n; for (const ch of str) { const i = B58.indexOf(ch); if (i < 0) throw new Error('bad base58'); n = n * 58n + BigInt(i); } let hex = n.toString(16); if (hex.length % 2) hex = '0' + hex; const lead = str.match(/^1*/)[0].length; return Buffer.concat([Buffer.alloc(lead), Buffer.from(hex, 'hex')]); }
+function hivePubKey(str) { // "STM..." -> a Node public key object
+  const raw = b58decode(String(str).replace(/^[A-Z]{3}/, '')), key = raw.slice(0, 33), chk = raw.slice(33, 37);
+  if (key.length !== 33 || !crypto.createHash('ripemd160').update(key).digest().slice(0, 4).equals(chk)) throw new Error('bad key');
+  return crypto.createPublicKey({ key: Buffer.concat([Buffer.from('3036301006072a8648ce3d020106052b8104000a032200', 'hex'), key]), format: 'der', type: 'spki' });
+}
+function hiveSigOk(message, sigHex, pubs) {
+  const sig = Buffer.from(String(sigHex), 'hex'); if (sig.length !== 65) return false; const rs = sig.slice(1);
+  return pubs.some(k => { try { return crypto.verify('sha256', Buffer.from(message), { key: hivePubKey(k), dsaEncoding: 'ieee-p1363' }, rs); } catch (_) { return false; } });
+}
+const nonces = new Map();
+function notifyHive(to, who) { const n = (db.hive.notes = db.hive.notes || {}); (n[to] = n[to] || []).unshift({ who, at: Date.now() }); n[to] = n[to].slice(0, 50); }
+const hiveUserOf = req => { const t = String(req.headers['x-hive-token'] || ''); const u = t && db.hive.sessions[t]; return u && db.hive.members[u] ? u : null; };
+const isMember = u => !!db.hive.members[u] || FOUNDERS.includes(u);
+const hiveMe = u => { const m = db.hive.members[u] || {}; return { user: u, inviter: m.inviter || null, refPct: REF_PCT, founder: FOUNDERS.includes(u) }; };
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.xml': 'application/xml' };
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const userOf = req => { const t = (req.headers.authorization || '').replace(/^Bearer /, ''); const n = db.sessions[t]; return n && db.users[n] ? db.users[n] : null; };
@@ -212,7 +239,40 @@ const server = http.createServer(async (req, res) => {
       const me = userOf(req), b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && p !== '/api/image' && p !== '/api/image-hive' ? await body(req) : {};
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : p.match(re)); let m;
       const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0];
-      if (M('GET', '/api/info')) return send(res, 200, { payoutDays: PAYOUT_MS / DAY, value: VALUE, startPower: START_POWER, savingsApr: SAVINGS_APR, powerDownWeeks: POWER_DOWN_WEEKS, hiveBeneficiary: (process.env.HIVE_BENEFICIARY || '').toLowerCase().replace(/^@/, '') || null, hiveBeneficiaryPct: Math.max(0, Math.min(10, +process.env.HIVE_BENEFICIARY_PCT || 0)) });
+      if (M('GET', '/api/info')) return send(res, 200, { payoutDays: PAYOUT_MS / DAY, value: VALUE, startPower: START_POWER, savingsApr: SAVINGS_APR, powerDownWeeks: POWER_DOWN_WEEKS, hiveBeneficiary: (process.env.HIVE_BENEFICIARY || '').toLowerCase().replace(/^@/, '') || null, hiveBeneficiaryPct: Math.max(0, Math.min(10, +process.env.HIVE_BENEFICIARY_PCT || 0)), hiveReferralPct: REF_PCT, hiveInviteOnly: true });
+      // ----- Hive members (invite-only) -----
+      if (M('POST', '/api/hive/challenge')) { if (limited('hc:' + ip, 30, 6e5)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' });
+        const n = id(12); nonces.set(n, Date.now()); for (const [k, t] of nonces) if (Date.now() - t > 6e5) nonces.delete(k); return send(res, 200, { nonce: n }); }
+      if ((m = M('GET', /^\/api\/hive\/invite\/([\w-]{6,40})$/))) { const c = db.hive.codes[m[1]]; return send(res, 200, c && !c.usedBy ? { valid: true, inviter: c.by } : { valid: false }); }
+      if (M('POST', '/api/hive/login')) {
+        const u = clean(b.user, 16).toLowerCase().replace(/^@/, ''), n = clean(b.nonce, 40), code = clean(b.invite, 40);
+        if (!/^[a-z][a-z0-9.-]{2,15}$/.test(u) || !nonces.has(n)) return send(res, 400, { error: 'Login expired. Try again.' }); nonces.delete(n);
+        const c = code ? db.hive.codes[code] : null;
+        if (!isMember(u) && !(c && !c.usedBy)) return send(res, 403, { error: code ? 'This invite link was already used or is not valid. Ask for a new one.' : 'Honeycomb is invite-only. Ask a member for an invite link.', needInvite: true });
+        let acc; try { acc = (await hiveRpc('condenser_api.get_accounts', [[u]]))[0]; } catch (e) { return send(res, 502, { error: 'Could not reach Hive. Try again.' }); }
+        if (!acc) return send(res, 404, { error: 'No Hive account called @' + u });
+        const pubs = [...acc.posting.key_auths, ...acc.active.key_auths].map(k => k[0]);
+        if (!hiveSigOk(`Log in to Honeycomb as @${u} (${n})`, b.sig, pubs)) return send(res, 401, { error: 'The signature did not match this account.' });
+        if (!db.hive.members[u]) { if (c && !c.usedBy && c.by !== u) { c.usedBy = u; c.usedAt = Date.now(); db.hive.members[u] = { inviter: c.by, joined: Date.now(), code }; notifyHive(c.by, u); } else db.hive.members[u] = { inviter: null, joined: Date.now() }; }
+        const t = id(24); db.hive.sessions[t] = u; save(); return send(res, 200, { token: t, ...hiveMe(u) });
+      }
+      if (p.startsWith('/api/hive/')) {
+        const hu = hiveUserOf(req); if (!hu) return send(res, 401, { error: 'Log in with Hive first.' });
+        if (M('GET', '/api/hive/me')) return send(res, 200, hiveMe(hu));
+        if (M('POST', '/api/hive/logout')) { for (const [k, v] of Object.entries(db.hive.sessions)) if (v === hu && k === req.headers['x-hive-token']) delete db.hive.sessions[k]; save(); return send(res, 200, { ok: true }); }
+        if (M('GET', '/api/hive/invites')) {
+          const codes = Object.entries(db.hive.codes).filter(([, c]) => c.by === hu && !c.usedBy).map(([code, c]) => ({ code, at: c.at }));
+          const invited = Object.entries(db.hive.members).filter(([, x]) => x.inviter === hu).map(([user, x]) => ({ user, joined: x.joined })).sort((a, b) => b.joined - a.joined);
+          return send(res, 200, { codes, invited, refPct: REF_PCT, notes: (db.hive.notes || {})[hu] || [] });
+        }
+        if (M('POST', '/api/hive/invites')) {
+          if (Object.values(db.hive.codes).filter(c => c.by === hu && !c.usedBy).length >= 10) return send(res, 400, { error: 'You have 10 unused invites. Share those first.' });
+          if (limited('inv:' + hu, 30, 864e5)) return send(res, 429, { error: 'That is a lot of invites for one day. Try tomorrow.' });
+          const code = id(9); db.hive.codes[code] = { by: hu, at: Date.now() }; save(); return send(res, 200, { code });
+        }
+        if ((m = M('DELETE', /^\/api\/hive\/invites\/([\w-]{6,40})$/))) { const c = db.hive.codes[m[1]]; if (!c || c.by !== hu || c.usedBy) return send(res, 404, { error: 'Invite not found' }); delete db.hive.codes[m[1]]; save(); return send(res, 200, { ok: true }); }
+        return send(res, 404, { error: 'Not found' });
+      }
       // ----- accounts
       if (M('POST', '/api/register') || M('POST', '/api/login')) {
         if (limited('auth:' + ip, 25, 6e5)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' });
