@@ -131,3 +131,5 @@ input.wide{width:100%;margin-bottom:12px}
 .avbtn{background:none;border:0;padding:0;cursor:pointer}
 .md .pull-left{float:left;max-width:48%;margin:0 12px 8px 0}.md .pull-right{float:right;max-width:48%;margin:0 0 8px 12px}.md .text-center,.md center{text-align:center;display:block}.md .text-justify{text-align:justify}
 .md img{max-width:100%;height:auto}
+
+.nbadge{background:#e31337;color:#fff;border-radius:999px;font-size:11px;padding:0 6px;margin-left:4px}

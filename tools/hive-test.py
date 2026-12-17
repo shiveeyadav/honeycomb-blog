@@ -15,6 +15,7 @@ FIX={'bridge.get_ranked_posts':[P1,post('carol','food','Street food')],'bridge.g
  'bridge.account_notifications':[{'msg':'@alice voted on your post ($0.01)','url':'@tester/hello','date':'2026-12-16T09:00:00','type':'vote'}],
  'condenser_api.get_witnesses_by_vote':[{'owner':'gtg','running_version':'1.27.11'},{'owner':'blocktrades','running_version':'1.27.11'}],
  'database_api.list_proposals':{'proposals':[{'id':0,'creator':'hive.fund','permlink':'x','subject':'Return proposal','daily_pay':{'amount':'240000000','precision':3},'end_date':'2029-12-31T00:00:00'}]},
+ 'bridge.unread_notifications':{'unread':3,'lastread':'2026-12-01T00:00:00'},
  'condenser_api.lookup_accounts':['travelbug','travelfeed'],
  'bridge.list_all_subscriptions':[['hive-174578','OCD','guest','']]}
 INIT="""window.__kc=[]; window.hive_keychain={}; ['requestSignBuffer','requestVote','requestPost','requestCustomJson','requestTransfer','requestPowerUp','requestPowerDown','requestDelegation','requestBroadcast','requestWitnessVote','requestUpdateProposalVote'].forEach(n=>window.hive_keychain[n]=(...a)=>{window.__kc.push([n,a.slice(0,-1)]); setTimeout(()=>a[a.length-1]({success:true}),10);});"""
@@ -40,6 +41,10 @@ with sync_playwright() as p:
         pc=[c for c in pg.evaluate('window.__kc') if c[0]=='requestPost' and c[1][1]=='Hello Hive']; ok(pc and pc[0][1][3]=='hive-174578' and 'honeycomb' in pc[0][1][5],name+' publish post to community')
         for path,txt in [('/hive/communities','OCD'),('/hive/notifications','voted on your post'),('/hive/witnesses','gtg'),('/hive/proposals','Return proposal'),('/hive/c/hive-174578','OCD'),('/hive/@tester','Test User'),('/hive/search?q=travel','@travelfeed')]:
             pg.goto(U+path); pg.wait_for_timeout(700); ok(txt in pg.text_content('#view'),name+' '+path)
+        pg.goto(U+'/hive/@tester'); pg.wait_for_selector('#hedit'); pg.click('#hedit'); pg.fill('#pn','New Name'); pg.click('#ps'); pg.wait_for_timeout(400)
+        ub=[c for c in pg.evaluate('window.__kc') if c[0]=='requestBroadcast' and c[1][1][0][0]=='account_update2']; ok(ub and 'New Name' in ub[0][1][1][0][1]['posting_json_metadata'],name+' edit profile on Hive')
+        ok(pg.text_content('#hbell b')=='3',name+' unread badge')
+        pg.goto(U+'/hive/notifications'); pg.wait_for_selector('#nmark'); pg.click('#nmark'); pg.wait_for_timeout(400); ok(any(c[0]=='requestCustomJson' and 'setLastRead' in c[1][3] for c in pg.evaluate('window.__kc')),name+' mark notifications read')
         pg.goto(U+'/trending'); pg.wait_for_selector('.post'); ok(not pg.evaluate("document.body.classList.contains('onhive')"),name+' sandbox still works')
         ok(not errs,name+' errors '+str(errs[:3]))
     br.close()

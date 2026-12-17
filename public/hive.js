@@ -99,13 +99,18 @@
   H.logout = () => { hapi('logout', { body: {} }).catch(() => {}); ['hc_hive_tok', 'hc_hive_user', 'hc_hive_me'].forEach(k => localStorage.removeItem(k)); hHeader(); hRoute(); };
 
   // ---------- page frame ----------
-  const side = () => `<div class="card side"><a href="/hive" data-nav>🔥 Trending</a><a href="/hive/created" data-nav>🆕 New</a><a href="/hive/hot" data-nav>🌶️ Hot</a>${user() ? `<a href="/hive/feed" data-nav>🏠 My feed</a><a href="/hive/@${user()}" data-nav>👤 My blog</a><a href="/hive/@${user()}/wallet" data-nav>👛 Wallet</a><a href="/hive/notifications" data-nav>🔔 Notifications</a><a href="/hive/invites" data-nav>🎟️ Invite friends</a>` : ''}<a href="/hive/communities" data-nav>🐝 Communities</a><a href="/hive/witnesses" data-nav>🛡️ Witnesses</a><a href="/hive/proposals" data-nav>🗳️ Proposals</a></div>
+  const side = () => `<div class="card side"><a href="/hive" data-nav>🔥 Trending</a><a href="/hive/created" data-nav>🆕 New</a><a href="/hive/hot" data-nav>🌶️ Hot</a>${user() ? `<a href="/hive/feed" data-nav>🏠 My feed</a><a href="/hive/@${user()}" data-nav>👤 My blog</a><a href="/hive/@${user()}/wallet" data-nav>👛 Wallet</a><a href="/hive/notifications" data-nav>🔔 Notifications <b class="nbadge" id="hunread" hidden></b></a><a href="/hive/invites" data-nav>🎟️ Invite friends</a>` : ''}<a href="/hive/communities" data-nav>🐝 Communities</a><a href="/hive/witnesses" data-nav>🛡️ Witnesses</a><a href="/hive/proposals" data-nav>🗳️ Proposals</a></div>
     <div class="card side hivenote"><b>⛓️ Real Hive blockchain</b><p class="dim small">Votes, posts and rewards here are real HIVE and HBD. Want to practise first? Try the <a href="/trending" data-nav style="display:inline;padding:0">Honeycomb sandbox</a> (no real money).</p></div>`;
-  const frame = (main, right = '') => { $('#view').innerHTML = `<div class="layout"><aside class="left">${side()}</aside><section>${main}</section><aside class="right">${right}</aside></div>`; };
+  const frame = (main, right = '') => { $('#view').innerHTML = `<div class="layout"><aside class="left">${side()}</aside><section>${main}</section><aside class="right">${right}</aside></div>`; unread(); };
+  let unreadAt = 0, unreadN = 0;
+  async function unread() { // unread count like hive.blog's bell
+    if (!user()) return; if (Date.now() - unreadAt > 60000) { unreadAt = Date.now(); try { unreadN = (await rpc('bridge.unread_notifications', { account: user() })).unread || 0; } catch (_) {} }
+    [...document.querySelectorAll('#hunread,#hbell b')].forEach(b => { b.textContent = unreadN > 99 ? '99+' : unreadN; b.hidden = !unreadN; });
+  }
   function hHeader() {
     const r = $('#right'); if (!r || !document.body.classList.contains('onhive')) return;
     const u = user();
-    r.innerHTML = u ? `<a class="btn go small" href="/hive/write" data-nav>✍️ Write</a><button class="avbtn" id="hmb" aria-label="Account menu"><img class="av sm" src="https://images.hive.blog/u/${u}/avatar/small" alt=""></button>` : `<button class="btn go small" id="hli">Log in with Hive</button>`;
+    r.innerHTML = u ? `<a class="btn go small" href="/hive/write" data-nav>✍️ Write</a><a class="bell" id="hbell" href="/hive/notifications" data-nav aria-label="Notifications">🔔<b hidden></b></a><button class="avbtn" id="hmb" aria-label="Account menu"><img class="av sm" src="https://images.hive.blog/u/${u}/avatar/small" alt=""></button>` : `<button class="btn go small" id="hli">Log in with Hive</button>`;
     if (u) $('#hmb').onclick = () => { $('.menu')?.remove(); document.body.insertAdjacentHTML('beforeend', `<div class="menu"><a href="/hive/@${u}" data-nav>@${u}</a><a href="/hive/@${u}/wallet" data-nav>Wallet</a><a href="/hive/notifications" data-nav>Notifications</a><a href="/hive/bookmarks" data-nav>Bookmarks</a><a href="/hive/invites" data-nav>Invite friends</a><button id="hthm">${document.documentElement.classList.contains('dark') ? '☀️ Light mode' : '🌙 Dark mode'}</button><button id="hlo">Log out</button></div>`); $('#hlo').onclick = () => { $('.menu').remove(); H.logout(); };
       $('#hthm').onclick = () => { const d = document.documentElement.classList.toggle('dark'); try { localStorage.setItem('hc_theme', d ? 'dark' : 'light'); } catch (_) {} $('.menu')?.remove(); }; };
     else $('#hli').onclick = () => login();
@@ -224,13 +229,34 @@
     const cover = pr.cover_image && /^https:/.test(pr.cover_image) ? `style="background-image:url('https://images.hive.blog/2048x512/${esc(pr.cover_image)}')"` : '';
     frame(`<div class="phead hivecover" ${cover}><div class="pin2"><img class="av big" src="https://images.hive.blog/u/${name}/avatar" alt=""><div><h1>${esc(pr.name || name)} <span class="rep">${Math.floor(P.reputation || 25)}</span></h1><p class="dim">@${name}${pr.location ? ' · ' + esc(pr.location) : ''}</p><p>${esc(pr.about || '')}</p>
         <p class="dim small">${P.stats.followers} followers · ${P.stats.following} following · ${P.post_count} posts · ${fmt3(hp)} HP · joined ${new Date(tdate(P.created)).toLocaleDateString()}</p>${pr.website ? `<a href="${/^https?:/.test(pr.website) ? esc(pr.website) : '#'}" target="_blank" rel="noopener">${esc(pr.website)}</a>` : ''}</div></div>
-        ${user() && user() !== name ? `<button class="btn ${P.context && P.context.followed ? 'ghost' : 'go'}" id="hfol">${P.context && P.context.followed ? 'Following ✓' : 'Follow'}</button>` : ''}</div>
+        ${user() === name ? '<button class="btn ghost" id="hedit">✏️ Edit profile</button>' : ''}${user() && user() !== name ? `<button class="btn ${P.context && P.context.followed ? 'ghost' : 'go'}" id="hfol">${P.context && P.context.followed ? 'Following ✓' : 'Follow'}</button>` : ''}</div>
       <div class="sorts">${tabs.map(([k, l]) => `<a href="/hive/@${name}${k === 'blog' ? '' : '/' + k}" data-nav class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="ptab"><p class="dim pad">Loading…</p></div>`);
     if ($('#hfol')) $('#hfol').onclick = async () => { const f = $('#hfol').textContent === 'Follow'; try { await kcall('requestCustomJson', user(), 'follow', 'Posting', JSON.stringify(['follow', { follower: user(), following: name, what: f ? ['blog'] : [] }]), f ? 'Follow' : 'Unfollow'); $('#hfol').textContent = f ? 'Following ✓' : 'Follow'; $('#hfol').className = 'btn ' + (f ? 'ghost' : 'go'); } catch (e) { toast(e.message); } };
+    if ($('#hedit')) $('#hedit').onclick = () => editProfile(name, a);
     if (tab === 'wallet') return hWallet(name, a);
     const list = await rpc('bridge.get_account_posts', { sort: tab, account: name, limit: 20, observer: user() || undefined });
     $('#ptab').innerHTML = list.map(p => p.depth ? `<div class="card cmtcard"><p class="dim small">${tab === 'replies' ? 'Reply' : 'Comment'} on <a href="/hive/@${p.parent_author}/${p.parent_permlink}" data-nav>@${p.parent_author}/${esc(p.parent_permlink.slice(0, 40))}</a> · ${ago(tdate(p.created))}</p><div class="md">${body(p.body)}</div>${vbar(p)}</div>` : card(p)).join('') || '<div class="card empty">Nothing yet.</div>';
     bind($('#ptab'), list);
+  }
+
+  // ---------- edit profile (saved on Hive as posting_json_metadata, like hive.blog's Settings) ----------
+  function editProfile(name, a) {
+    let meta = {}; try { meta = JSON.parse(a.posting_json_metadata || a.json_metadata || '{}'); } catch (_) {}
+    const pr = meta.profile || {}, f = (id, label, v, ph = '') => `<label class="lab">${label} <input id="${id}" type="text" value="${esc(v || '')}" placeholder="${ph}" maxlength="${id === 'pa' ? 300 : 200}"></label>`;
+    modal(`<h3>Edit profile</h3><p class="dim small">Saved on the Hive blockchain, so it shows on every Hive app.</p>
+      ${f('pn', 'Display name', pr.name)}${f('pa', 'About', pr.about)}${f('pl', 'Location', pr.location)}${f('pw', 'Website', pr.website, 'https://')}
+      ${f('pi', 'Profile picture URL', pr.profile_image, 'https://…')}${f('pc', 'Cover image URL', pr.cover_image, 'https://…')}
+      <div class="row"><button class="btn small ghost" id="pup">📷 Upload picture</button><button class="btn small ghost" id="pcu">🖼️ Upload cover</button></div>
+      <div class="row"><button class="btn go" id="ps">Save</button><button class="btn ghost" id="px">Cancel</button></div><input type="file" id="pfile" accept="image/*" hidden>`);
+    $('#px').onclick = closeModal; let target = null;
+    $('#pup').onclick = () => { target = '#pi'; $('#pfile').click(); }; $('#pcu').onclick = () => { target = '#pc'; $('#pfile').click(); };
+    $('#pfile').onchange = async e => { const file = e.target.files[0]; if (!file) return; try { const r = await fetch('/api/image-hive', { method: 'POST', headers: { 'Content-Type': file.type, 'X-Hive-User': user() }, body: file }); const j = await r.json(); if (!r.ok) throw new Error(j.error || 'Upload failed'); $(target).value = j.url; toast('Uploaded'); } catch (er) { toast(er.message); } };
+    $('#ps').onclick = async () => {
+      const url = v => (!v || /^https:\/\//.test(v) ? v : ''), web = $('#pw').value.trim();
+      const profile = { ...pr, name: $('#pn').value.trim(), about: $('#pa').value.trim(), location: $('#pl').value.trim(), website: web && !/^https?:/.test(web) ? 'https://' + web : web, profile_image: url($('#pi').value.trim()), cover_image: url($('#pc').value.trim()), version: 2 };
+      Object.keys(profile).forEach(k => profile[k] === '' && delete profile[k]);
+      try { await kcall('requestBroadcast', name, [['account_update2', { account: name, json_metadata: '', posting_json_metadata: JSON.stringify({ ...meta, profile }), extensions: [] }]], 'Posting'); closeModal(); toast('Profile saved on Hive'); setTimeout(() => hProfile(name), 3500); } catch (e) { toast(e.message); }
+    };
   }
 
   // ---------- wallet ----------
@@ -321,7 +347,10 @@
   async function hNotes() {
     if (needLogin()) return; frame('<h1 class="ftitle">Notifications</h1><div id="nl"><p class="dim pad">Loading…</p></div>');
     const list = await rpc('bridge.account_notifications', { account: user(), limit: 60 });
-    $('#nl').innerHTML = `<div class="card">${list.map(n => `<div class="hrow"><a href="/hive/${esc(n.url)}" data-nav>${esc(n.msg)}</a><small class="dim">${ago(tdate(n.date))}</small></div>`).join('') || '<p class="dim">Nothing yet.</p>'}</div>`;
+    const lastRead = (await rpc('bridge.unread_notifications', { account: user() }).catch(() => ({}))).lastread || '';
+    $('#nl').innerHTML = `${list.length ? '<div class="row"><button class="btn small ghost" id="nmark">Mark all as read</button></div>' : ''}<div class="card">${list.map(n => `<div class="hrow"><a href="/hive/${esc(n.url)}" data-nav>${esc(n.msg)}</a><small class="dim">${ago(tdate(n.date))}</small></div>`).join('') || '<p class="dim">Nothing yet.</p>'}</div>`;
+    if ($('#nmark')) $('#nmark').onclick = async () => { try { await kcall('requestCustomJson', user(), 'notify', 'Posting', JSON.stringify(['setLastRead', { date: new Date().toISOString().slice(0, 19) }]), 'Mark notifications read'); unreadN = 0; unreadAt = Date.now(); unread(); toast('All caught up'); } catch (e) { toast(e.message); } };
+    void lastRead;
   }
   async function hWitnesses() {
     frame('<h1 class="ftitle">Hive witnesses</h1><p class="dim">Witnesses run the Hive blockchain. You can vote for up to 30.</p><div id="wl"><p class="dim pad">Loading…</p></div>');
