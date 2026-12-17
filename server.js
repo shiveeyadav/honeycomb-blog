@@ -65,7 +65,7 @@ function postPub(p, me, full) {
     body: full ? p.body : undefined, excerpt: excerpt(p.body), image: firstImage(p.body), tags: p.tags || [], community: p.community || null, communityTitle: p.community && db.communities[p.community] ? db.communities[p.community].title : null,
     created: p.created, edited: p.edited || null, payout: r3(payoutOf(p)), payoutAt: p.created + PAYOUT_MS, paid: p.paid ? { author: p.paid.author, curators: p.paid.curators, total: p.paid.total } : null, payoutType: p.payout || '50',
     votes: up.length, downvotes: down.length, myVote: my ? Math.round(my.weight * 100) : 0, replies: countReplies(p.id), reblogs: (p.reblogs || []).length, reblogged: !!(me && (p.reblogs || []).includes(me.name)),
-    pinned: !!p.pinned, muted: !!p.muted, wave: !!p.wave, revisions: (p.revs || []).length, bookmarked: !!(me && (me.bookmarks || []).includes(p.id)), words: String(p.body || '').split(/\s+/).filter(Boolean).length, promoted: r3(p.promoted || 0), beneficiaries: p.bens || [], deleted: !!p.deleted, depth: p.depth || 0,
+    pinned: !!p.pinned, muted: !!p.muted, wave: !!p.wave, poll: p.poll ? { q: p.poll.q, options: p.poll.options, ends: p.poll.ends, counts: p.poll.options.map((_, i) => Object.values(p.poll.votes || {}).filter(v => v === i).length), mine: me && p.poll.votes ? p.poll.votes[me.name] ?? null : null } : null, revisions: (p.revs || []).length, bookmarked: !!(me && (me.bookmarks || []).includes(p.id)), words: String(p.body || '').split(/\s+/).filter(Boolean).length, promoted: r3(p.promoted || 0), beneficiaries: p.bens || [], deleted: !!p.deleted, depth: p.depth || 0,
     voters: full ? (p.votes || []).slice().sort((x, y) => Math.abs(y.rs) - Math.abs(x.rs)).slice(0, 50).map(v => ({ voter: v.voter, pct: Math.round(v.weight * 100), value: r3(v.rs * VALUE) })) : undefined };
 }
 function score(p, kind) {
@@ -179,6 +179,9 @@ function createPost(me, b) { // used by the editor, waves and scheduled drafts
   const bens = (Array.isArray(b.beneficiaries) ? b.beneficiaries : []).map(x => ({ account: clean(x.account, 16).toLowerCase().replace(/^@/, ''), pct: Math.round(+x.pct || 0) })).filter(x => db.users[x.account] && x.account !== me.name && x.pct >= 1).slice(0, 8);
   if (bens.reduce((n, x) => n + x.pct, 0) > 100) return { code: 400, error: 'Beneficiaries can share at most 100% of the author reward.' };
   const x = { id: id(7), author: me.name, bens, permlink: slugify(title) + '-' + id(3).toLowerCase(), title, body: body0, tags: tags.length ? tags : ['blog'], community, created: Date.now(), votes: [], depth: 0, payout: ['50', '100', 'decline'].includes(b.payout) ? b.payout : '50' };
+  if (b.poll && b.poll.q) { const opts = (Array.isArray(b.poll.options) ? b.poll.options : []).map(o => clean(o, 80)).filter(Boolean).slice(0, 6);
+    if (opts.length < 2) return { code: 400, error: 'A poll needs at least 2 options.' };
+    x.poll = { q: clean(b.poll.q, 200), options: opts, ends: Date.now() + Math.max(1, Math.min(14, +b.poll.days || 3)) * DAY, votes: {} }; }
   db.posts[x.id] = x; useRc(me, 'post'); mentions(body0, me.name, x.id);
   for (const u of Object.values(db.users)) if ((u.follows || []).includes(me.name) && u.name !== me.name && (u.notify || 'on') === 'on') notify(u.name, { type: 'newpost', from: me.name, post: x.id });
   save(); return { post: x };
@@ -282,6 +285,22 @@ const server = http.createServer(async (req, res) => {
         const t = {}; for (const x of Object.values(db.posts)) if (!x.parent && !x.deleted) for (const g of (x.tags || [])) { t[g] = t[g] || { tag: g, posts: 0, payout: 0 }; t[g].posts++; t[g].payout += payoutOf(x); }
         return send(res, 200, { tags: Object.values(t).sort((a, b) => b.posts - a.posts || b.payout - a.payout).slice(0, 60).map(x => ({ ...x, payout: r3(x.payout) })) });
       }
+      if (M('GET', '/api/users/suggest')) { // @mention autocomplete
+        const q = clean(url.searchParams.get('q'), 30).toLowerCase(); if (!q) return send(res, 200, { users: [] });
+        return send(res, 200, { users: Object.values(db.users).filter(u => u.name.startsWith(q) || (u.display || '').toLowerCase().startsWith(q)).sort((a, b) => rep(b) - rep(a)).slice(0, 6).map(u => ({ name: u.name, display: u.display || '', rep: rep(u), hue: u.hue, avatar: u.avatar || '' })) });
+      }
+      if (M('GET', '/api/discover')) { // Explore: what's hot this week across the whole site
+        const wk = Date.now() - 7 * DAY, recent = Object.values(db.posts).filter(x => !x.parent && !x.deleted && x.created > wk);
+        const tags = {}; recent.forEach(x => (x.tags || []).forEach(g => { tags[g] = (tags[g] || 0) + 1 + x.votes.length * .3; }));
+        const auth = {}; recent.forEach(x => { auth[x.author] = (auth[x.author] || 0) + payoutOf(x) + x.votes.length * .05; });
+        const comm = {}; recent.forEach(x => { if (x.community) comm[x.community] = (comm[x.community] || 0) + 1 + x.votes.length * .2; });
+        return send(res, 200, {
+          tags: Object.entries(tags).sort((a, b) => b[1] - a[1]).slice(0, 24).map(([tag, score]) => ({ tag, score: Math.round(score) })),
+          authors: Object.entries(auth).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([n]) => db.users[n]).filter(Boolean).map(u => userPub(u, me)),
+          communities: Object.entries(comm).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([id]) => db.communities[id]).filter(Boolean).map(c => ({ id: c.id, title: c.title, hue: c.hue, about: c.about, subs: c.subs.length })),
+          top: recent.sort((a, b) => payoutOf(b) - payoutOf(a)).slice(0, 6).map(x => postPub(x, me)),
+          waves: Object.values(db.posts).filter(x => x.wave && !x.deleted).sort((a, b) => b.votes.length - a.votes.length || b.created - a.created).slice(0, 5).map(x => postPub(x, me)) });
+      }
       if (M('GET', '/api/search')) {
         const q = clean(url.searchParams.get('q'), 80).toLowerCase(); if (q.length < 2) return send(res, 200, { posts: [], users: [], communities: [] });
         const words = q.split(/\s+/).filter(Boolean), hit = s => words.every(w => s.includes(w));
@@ -307,6 +326,12 @@ const server = http.createServer(async (req, res) => {
       if (M('POST', '/api/post')) {
         if (limited('post:' + me.name, b.parent ? 20 : b.wave ? 12 : 6, 10 * 60e3)) return send(res, 429, { error: b.parent ? 'You are commenting very fast. Take a short break.' : 'You can publish up to 6 posts every 10 minutes.' });
         const r = createPost(me, b); return send(res, r.code || 200, r.error ? { error: r.error } : { post: postPub(r.post, me, true) });
+      }
+      if ((m = M('POST', /^\/api\/post\/([\w-]+)\/poll$/))) {
+        const x = db.posts[m[1]]; if (!x || x.deleted || !x.poll) return send(res, 404, { error: 'Poll not found' });
+        if (Date.now() > x.poll.ends) return send(res, 400, { error: 'This poll has closed.' });
+        const c = Number(b.choice); if (!Number.isInteger(c) || c < 0 || c >= x.poll.options.length) return send(res, 400, { error: 'Pick an option.' });
+        (x.poll.votes = x.poll.votes || {})[me.name] = c; save(); return send(res, 200, { post: postPub(x, me, true) });
       }
       if ((m = M('POST', /^\/api\/post\/([\w-]+)\/bookmark$/))) {
         const x = db.posts[m[1]]; if (!x || x.deleted) return send(res, 404, { error: 'Post not found' });

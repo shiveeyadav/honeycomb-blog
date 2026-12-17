@@ -110,3 +110,12 @@ html.dark .vote,html.dark .pop,html.dark .tb button,html.dark .mcard,html.dark .
 html.dark .note,html.dark .prop.ret{background:#1f1c14;border-color:#4a3d1c}html.dark .menu a:hover,html.dark .menu button:hover{background:#262935}
 html.dark .sorts a.on,html.dark h1,html.dark h2,html.dark h3{color:var(--text)}html.dark .post p,html.dark .md{color:#d6d4cf}html.dark .chip,html.dark .tags a{color:var(--text)}
 html.dark .payout.has,html.dark .ptabs a.on,html.dark .linkish:hover{color:var(--text)}
+/* polls, mentions, discover */
+.poll{margin:16px 0;padding:14px 16px;display:flex;flex-direction:column;gap:8px}.poll>b{font-size:17px}
+.popt-r{position:relative;border:1.5px solid var(--line);border-radius:10px;padding:8px 12px;display:flex;justify-content:space-between;overflow:hidden}
+.popt-r span{position:absolute;inset:0 auto 0 0;background:#f2b53a33;z-index:0}.popt-r em,.popt-r b{position:relative;z-index:1;font-style:normal}.popt-r.mine{border-color:var(--honey)}
+.popt-b{text-align:left;justify-content:flex-start}
+#pollbox input{width:100%;margin:4px 0}
+#mentionbox button{display:flex;align-items:center;gap:8px;width:100%;text-align:left}
+h3.sub{margin:18px 0 8px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:1.5px solid var(--line);border-radius:999px;padding:4px 10px;text-decoration:none;font-size:14px}.chip:hover{border-color:var(--honey)}
