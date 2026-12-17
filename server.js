@@ -209,10 +209,10 @@ const server = http.createServer(async (req, res) => {
   try {
     if (p.startsWith('/api/')) {
       payouts();
-      const me = userOf(req), b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && p !== '/api/image' ? await body(req) : {};
+      const me = userOf(req), b = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && p !== '/api/image' && p !== '/api/image-hive' ? await body(req) : {};
       const M = (method, re) => req.method === method && (typeof re === 'string' ? p === re : p.match(re)); let m;
       const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0];
-      if (M('GET', '/api/info')) return send(res, 200, { payoutDays: PAYOUT_MS / DAY, value: VALUE, startPower: START_POWER, savingsApr: SAVINGS_APR, powerDownWeeks: POWER_DOWN_WEEKS });
+      if (M('GET', '/api/info')) return send(res, 200, { payoutDays: PAYOUT_MS / DAY, value: VALUE, startPower: START_POWER, savingsApr: SAVINGS_APR, powerDownWeeks: POWER_DOWN_WEEKS, hiveBeneficiary: (process.env.HIVE_BENEFICIARY || '').toLowerCase().replace(/^@/, '') || null, hiveBeneficiaryPct: Math.max(0, Math.min(10, +process.env.HIVE_BENEFICIARY_PCT || 0)) });
       // ----- accounts
       if (M('POST', '/api/register') || M('POST', '/api/login')) {
         if (limited('auth:' + ip, 25, 6e5)) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' });
@@ -301,7 +301,16 @@ const server = http.createServer(async (req, res) => {
           top: recent.sort((a, b) => payoutOf(b) - payoutOf(a)).slice(0, 6).map(x => postPub(x, me)),
           waves: Object.values(db.posts).filter(x => x.wave && !x.deleted).sort((a, b) => b.votes.length - a.votes.length || b.created - a.created).slice(0, 5).map(x => postPub(x, me)) });
       }
-      if (M('GET', '/api/search')) {
+      if (M('POST', '/api/image-hive')) { // image upload for people logged in with Hive (no Honeycomb account): limited per address
+        if (limited('imgip:' + String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',')[0], 30, 3600e3)) return send(res, 429, { error: 'Too many uploads. Try again in an hour.' });
+        const chunks = []; let n = 0; for await (const c of req) { n += c.length; if (n > 6e6) return send(res, 413, { error: 'Images can be up to 6 MB.' }); chunks.push(c); }
+        const buf = Buffer.concat(chunks), sig = buf.slice(0, 12).toString('hex');
+        const ext = sig.startsWith('89504e47') ? 'png' : sig.startsWith('ffd8ff') ? 'jpg' : sig.startsWith('47494638') ? 'gif' : sig.startsWith('52494646') && buf.slice(8, 12).toString() === 'WEBP' ? 'webp' : null;
+        if (!ext) return send(res, 400, { error: 'Upload a PNG, JPG, GIF or WebP image.' });
+        const name = id(10) + '.' + ext; fs.writeFileSync(path.join(IMG_DIR, name), buf);
+        const host = String(req.headers['x-forwarded-host'] || req.headers.host), base = `${/^(localhost|127\.|\[::1\])/.test(host) ? 'http' : 'https'}://${host}`; // behind the proxy the site is always https
+        return send(res, 200, { url: base + '/img/' + name });
+      }      if (M('GET', '/api/search')) {
         const q = clean(url.searchParams.get('q'), 80).toLowerCase(); if (q.length < 2) return send(res, 200, { posts: [], users: [], communities: [] });
         const words = q.split(/\s+/).filter(Boolean), hit = s => words.every(w => s.includes(w));
         return send(res, 200, {

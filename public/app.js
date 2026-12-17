@@ -416,6 +416,7 @@ function login() {
 }
 async function refreshMe() { if (token) try { me = await api('me'); } catch (_) { me = null; } header(); }
 function header() {
+  if (document.body.classList.contains('onhive')) return HIVE.header();
   $('#right').innerHTML = me ? `<a class="btn go small" href="/write" data-nav>✍️ Write</a><a class="bell" href="/notifications" data-nav aria-label="Notifications">🔔${me.unread ? `<b>${me.unread}</b>` : ''}</a>
     <button class="mebtn" id="mb" aria-label="Account menu">${av(me.name, me.hue, me.avatar, 'sm')}</button>` : `<a class="btn ghost small" href="/login" data-nav>Log in</a><a class="btn go small" href="/login" data-nav>Sign up</a>`;
   if ($('#mb')) $('#mb').onclick = e => { e.stopPropagation(); if ($('.menu')) return $('.menu').remove();
@@ -423,12 +424,14 @@ function header() {
     $('#thm').onclick = () => { const d = document.documentElement.classList.toggle('dark'); try { localStorage.setItem('hc_theme', d ? 'dark' : 'light'); } catch (_) {} $('.menu')?.remove(); };
     $('#lo').onclick = async () => { try { await api('logout', { body: {} }); } catch (_) {} token = ''; localStorage.removeItem('hc_token'); me = null; header(); go('/'); }; };
 }
-document.addEventListener('click', e => { if (!e.target.closest('.menu,#mb')) $('.menu')?.remove(); if (!e.target.closest('.pop,[data-up],[data-down]')) $('.pop')?.remove(); });
+document.addEventListener('click', e => { if (!e.target.closest('.menu,#mb,#hmb')) $('.menu')?.remove(); if (!e.target.closest('.pop,[data-up],[data-down]')) $('.pop')?.remove(); });
 
 // ---------- router ----------
 function go(p) { history.pushState(null, '', p); route(); }
 function route() {
   const p = decodeURIComponent(location.pathname); closeModal(); $('.menu')?.remove(); $('.pop')?.remove();
+  document.body.classList.toggle('onhive', p === '/' || p.startsWith('/hive'));
+  if (p === '/' || p.startsWith('/hive')) { $$('nav.main a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '/hive')); if (!location.hash) scrollTo(0, 0); return HIVE.route(); }
   $$('nav.main a').forEach(a => a.classList.toggle('on', p.startsWith(a.getAttribute('href').replace('/trending', '/trending'))));
   let m; const page =
     p === '/' ? () => feed('trending') :

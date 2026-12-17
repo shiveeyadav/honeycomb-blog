@@ -119,3 +119,15 @@ html.dark .payout.has,html.dark .ptabs a.on,html.dark .linkish:hover{color:var(-
 #mentionbox button{display:flex;align-items:center;gap:8px;width:100%;text-align:left}
 h3.sub{margin:18px 0 8px}
 .chips{display:flex;flex-wrap:wrap;gap:6px}.chip{border:1.5px solid var(--line);border-radius:999px;padding:4px 10px;text-decoration:none;font-size:14px}.chip:hover{border-color:var(--honey)}
+/* Hive blockchain mode */
+.hivebar{background:linear-gradient(90deg,#e31337,#a40f2a);color:#fff;border-radius:12px;padding:8px 14px;margin-bottom:12px;font-size:14px}
+.hivenote p{margin:.4em 0 0}
+.wgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.wbox .big{margin:.2em 0}
+.hivecover{--h:350}.hivecover h1 .rep{color:#fff;border-color:#ffffff66}.layout>section{min-width:0}.wbox{min-width:0;overflow-wrap:anywhere}
+@media (max-width:520px){.wgrid{grid-template-columns:1fr}.sorts{overflow-x:auto;white-space:nowrap}}
+.crow{display:flex;gap:12px;align-items:flex-start}.cmtcard .md{font-size:15px}
+.chead{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+input.wide{width:100%;margin-bottom:12px}
+.avbtn{background:none;border:0;padding:0;cursor:pointer}
+.md .pull-left{float:left;max-width:48%;margin:0 12px 8px 0}.md .pull-right{float:right;max-width:48%;margin:0 0 8px 12px}.md .text-center,.md center{text-align:center;display:block}.md .text-justify{text-align:justify}
+.md img{max-width:100%;height:auto}
