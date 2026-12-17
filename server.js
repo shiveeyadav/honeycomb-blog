@@ -279,6 +279,7 @@ const server = http.createServer(async (req, res) => {
         const name = clean(b.name, 16).toLowerCase(), pw = String(b.password || '');
         if (!/^[a-z][a-z0-9-]{2,15}$/.test(name)) return send(res, 400, { error: 'Account name: 3–16 lowercase letters, numbers or dashes, starting with a letter.' });
         if (pw.length < 8) return send(res, 400, { error: 'Password: at least 8 characters.' });
+        if (p === '/api/register' && process.env.SANDBOX_OPEN !== '1' && !hiveUserOf(req)) return send(res, 403, { error: 'The sandbox is for Honeycomb members. Join with an invite link and log in with Hive first.', needInvite: true });
         if (p === '/api/register') { if (db.users[name]) return send(res, 409, { error: 'That account name is taken.' }); db.users[name] = { name, display: clean(b.display, 40) || name, pw: hash(pw), created: Date.now(), hue: Math.floor(Math.random() * 360), power: START_POWER, honey: 0, dollars: 0 };
           (db.users[name].history = []).unshift({ at: Date.now(), text: `Welcome! You got ${START_POWER} Honey Power to start voting.` }); }
         else if (!db.users[name] || db.users[name].demo || !checkPw(pw, db.users[name].pw)) return send(res, 401, { error: 'Wrong account name or password.' });

@@ -11,7 +11,7 @@ const userLink = (n, r) => `<a class="ulink" href="/@${n}" data-nav>@${esc(n)}</
 const postUrl = p => `/@${p.author}/${p.permlink}`;
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), 3200); }
 async function api(path, opts = {}) {
-  const r = await fetch('/api/' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  const r = await fetch('/api/' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}), 'X-Hive-Token': localStorage.getItem('hc_hive_tok') || '' }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   const j = await r.json().catch(() => ({})); if (r.status === 401 && token && !/login|register/.test(path)) { token = ''; localStorage.removeItem('hc_token'); me = null; header(); }
   if (!r.ok) { const e = new Error(j.error || 'Something went wrong'); e.status = r.status; throw e; } return j;
 }
@@ -408,7 +408,7 @@ async function proposals() {
 
 // ---------- auth + header ----------
 function login() {
-  $('#view').innerHTML = `<div class="card authc"><h1>Welcome to Honeycomb</h1><p class="dim">Write, vote and earn together. New accounts get some Honey Power so your votes count from day one.</p>
+  $('#view').innerHTML = `<div class="card authc"><h1>Honeycomb sandbox</h1><p class="dim">Practise writing, voting and earning with play money. The sandbox is for Honeycomb members: <a href="/hive" data-nav>join with an invite link and log in with Hive</a> first, then create a sandbox account here.</p>
     <form id="af"><label>Display name <small>new accounts</small></label><input id="ad" maxlength="40" autocomplete="name"><label>Account name</label><input id="au" maxlength="16" autocomplete="username" placeholder="lowercase, e.g. maya-writes"><label>Password <small>8+ characters</small></label><input id="ap" type="password" autocomplete="current-password">
     <div class="row" style="margin-top:14px"><button class="btn go" id="li">Log in</button><button class="btn ghost" type="button" id="rg">Create account</button></div><p class="err" id="ae"></p></form></div>`;
   const doIt = async path => { try { const j = await api(path, { body: { name: $('#au').value.trim().toLowerCase(), password: $('#ap').value, display: $('#ad').value } }); token = j.token; localStorage.setItem('hc_token', token); me = j.me; header(); go(path === 'register' ? '/communities' : '/trending'); if (path === 'register') toast('Welcome! Join a few communities to fill your feed.'); } catch (e) { $('#ae').textContent = e.message; } };

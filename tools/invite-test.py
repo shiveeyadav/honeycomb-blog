@@ -47,5 +47,9 @@ with sync_playwright() as p:
     ok(b==[{'account':'alice','weight':1000},{'account':'honeycomb-app','weight':500}],'post beneficiaries sorted 10%+5%: '+str(b))
     # 7. alice sees bob in her invites
     pa.goto(U+'/hive/invites'); pa.wait_for_timeout(1500); ok('@bob' in pa.text_content('#il'),'inviter sees invited member')
+    r=pa.evaluate("fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json','X-Hive-Token':localStorage.getItem('hc_hive_tok')},body:JSON.stringify({name:'alicesb',password:'secret123'})}).then(r=>r.status)")
+    ok(r==200,'member can open a sandbox account ('+str(r)+')')
+    r=pb.evaluate("fetch('/api/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:'strangersb',password:'secret123'})}).then(r=>r.status)")
+    ok(r==403,'non-member cannot open a sandbox account ('+str(r)+')')
     ok(not (pg.errs+pa.errs+pbob.errs),'no page errors '+str((pg.errs+pa.errs+pbob.errs)[:2]))
     br.close()
