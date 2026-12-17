@@ -260,7 +260,7 @@
       <textarea id="eb" rows="18" placeholder="Tell your story… (Markdown works)">${esc(draft.body || '')}</textarea>
       <input id="eg" type="text" placeholder="Tags (up to 8, separated by spaces)" value="${esc(draft.tags || '')}">
       ${P ? '' : `<div class="row"><label class="lab">Post in <select id="ec"><option value="">My blog</option>${subs.map(([id, title]) => `<option value="${id}">${esc(title)}</option>`).join('')}</select></label>
-        <label class="lab">Rewards <select id="ep"><option value="50">50% HBD / 50% HP</option><option value="100">100% Hive Power</option><option value="0">Decline payout</option></select></label></div>`}
+        <label class="lab">Rewards <select id="ep"><option value="50">50% HBD / 50% HP</option><option value="100">100% Hive Power</option><option value="0">Decline payout</option></select></label></div>${typeof INFO !== 'undefined' && INFO.hiveBeneficiary && INFO.hiveBeneficiaryPct > 0 ? `<p class="dim small">${INFO.hiveBeneficiaryPct}% of this post's rewards go to @${esc(INFO.hiveBeneficiary)} to keep Honeycomb running.</p>` : ''}`}
       <div class="row"><button class="btn go" id="epub">${P ? 'Save changes' : 'Publish to Hive'}</button><span class="dim" id="esaved"></span></div>
       <input type="file" id="eimg" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden></div>
       <div class="ecol preview"><h3>Preview</h3><div class="md" id="epv"></div></div></div>`);
@@ -279,7 +279,8 @@
       const meta = JSON.stringify({ tags: comm && !P ? [comm, ...tags].slice(0, 9) : tags.length ? tags : (P.json_metadata.tags || []), app: 'honeycomb/1.0', format: 'markdown', image: images });
       const permlink = P ? P.permlink : (title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 200) || 'post') + '-' + Date.now().toString(36);
       let opts = '';
-      if (!P) { const pct = $('#ep').value, I = typeof INFO !== 'undefined' ? INFO : {}, ben = I.hiveBeneficiary, bpct = I.hiveBeneficiaryPct || 0;
+      if (!P) { const pct = $('#ep').value, I = typeof INFO !== 'undefined' ? INFO : {}, bpct = I.hiveBeneficiaryPct || 0;
+        let ben = I.hiveBeneficiary; if (ben) { const ex = await rpc('condenser_api.get_accounts', [[ben]]).catch(() => [{}]); if (!ex.length) ben = null; } // only add the app's share if that Hive account really exists
         opts = JSON.stringify({ author: user(), permlink, max_accepted_payout: pct === '0' ? '0.000 HBD' : '1000000.000 HBD', percent_hbd: pct === '100' ? 0 : 10000, allow_votes: true, allow_curation_rewards: true,
           extensions: ben && bpct > 0 && ben !== user() ? [[0, { beneficiaries: [{ account: ben, weight: Math.round(bpct * 100) }] }]] : [] }); }
       try { $('#epub').disabled = true; await kcall('requestPost', user(), title, text, parent, '', meta, permlink, opts);
