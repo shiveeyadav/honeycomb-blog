@@ -385,7 +385,7 @@ async function search() {
     <h3>Posts</h3><div id="sl">${r.posts.map(card).join('') || '<p class="dim">No posts match.</p>'}</div></div>`;
   bindVotes($('#sl'), r.posts, null);
 }
-$('#sf').onsubmit = e => { e.preventDefault(); const q = $('#sq').value.trim(); if (q) go('/search?q=' + encodeURIComponent(q)); };
+$('#sf').onsubmit = e => { e.preventDefault(); const q = $('#sq').value.trim(); if (q) go((document.body.classList.contains('onhive') ? '/hive/search?q=' : '/search?q=') + encodeURIComponent(q)); };
 
 async function witnesses() {
   const W = await api('witnesses');

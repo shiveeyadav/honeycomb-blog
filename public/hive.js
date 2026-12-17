@@ -313,6 +313,21 @@
     $('#pl').innerHTML = r.proposals.map(p => { const pay = +p.daily_pay.amount / 10 ** p.daily_pay.precision; return `<div class="card prop"><div><a href="/hive/@${p.creator}/${p.permlink}" data-nav><b>#${p.id} ${esc(p.subject)}</b></a><p class="dim small">by @${p.creator} · ${pay.toLocaleString()} HBD/day · ends ${new Date(tdate(p.end_date)).toLocaleDateString()}</p></div>${user() ? `<button class="btn small" data-pv="${p.id}">Support</button>` : ''}</div>`; }).join('');
     $$('[data-pv]').forEach(b => b.onclick = async () => { try { await kcall('requestUpdateProposalVote', user(), JSON.stringify([+b.dataset.pv]), true, '[]'); b.textContent = 'Supported ✓'; b.classList.add('ghost'); } catch (e) { toast(e.message); } });
   }
+  // Search on Hive: people (by name), communities and tags. Full-text search needs a paid Hive search service, so we look up names, communities and tags.
+  async function hSearch() {
+    const q = (new URLSearchParams(location.search).get('q') || '').trim().toLowerCase().replace(/^[@#]/, ''); if ($('#sq')) $('#sq').value = q;
+    frame(`<h1 class="ftitle">Search Hive: “${esc(q)}”</h1><div id="sr"><p class="dim pad">Searching…</p></div>`);
+    const tag = q.replace(/[^a-z0-9-]/g, '');
+    const [people, comms, posts] = await Promise.all([
+      rpc('condenser_api.lookup_accounts', [q.replace(/[^a-z0-9.-]/g, ''), 8]).catch(() => []),
+      rpc('bridge.list_communities', { limit: 8, query: q }).catch(() => []),
+      tag ? rpc('bridge.get_ranked_posts', { sort: 'trending', tag, limit: 10, observer: user() || undefined }).catch(() => []) : []]);
+    const ppl = people.filter(n => n.startsWith(q.replace(/[^a-z0-9.-]/g, '')));
+    $('#sr').innerHTML = `${ppl.length ? `<div class="card"><h3>People</h3>${ppl.map(n => `<div class="hrow"><span><img class="av sm" src="https://images.hive.blog/u/${n}/avatar/small" alt=""> <a href="/hive/@${n}" data-nav>@${n}</a></span></div>`).join('')}</div>` : ''}
+      ${comms.length ? `<div class="card"><h3>Communities</h3>${comms.map(c => `<div class="hrow"><a href="/hive/c/${c.name}" data-nav>${esc(c.title)}</a><small class="dim">${c.subscribers} members</small></div>`).join('')}</div>` : ''}
+      ${posts.length ? `<h3>Trending in #${esc(tag)}</h3>${posts.map(card).join('')}<a class="btn ghost" href="/hive/trending/${tag}" data-nav>More in #${esc(tag)}</a>` : ''}` || '<div class="card empty">Nothing found on Hive. Try a username, a community or a tag.</div>';
+    bind($('#sr'), posts);
+  }
   async function hBookmarks() {
     frame('<h1 class="ftitle">Saved posts</h1><div id="bl"><p class="dim pad">Loading…</p></div>');
     const marks = JSON.parse(localStorage.getItem('hc_hive_marks') || '[]').slice(0, 30);
@@ -331,7 +346,7 @@
       (m = p.match(/^\/hive\/@([a-z0-9.-]+)\/([\w-]+)$/)) ? () => hPost(m[1], m[2]) :
       (m = p.match(/^\/hive\/[\w-]+\/@([a-z0-9.-]+)\/([\w-]+)$/)) ? () => hPost(m[1], m[2]) : // hive.blog style /category/@author/permlink links
       (m = p.match(/^\/hive\/@([a-z0-9.-]+)$/)) ? () => hProfile(m[1]) :
-      ({ '/hive/write': hWrite, '/hive/communities': hCommunities, '/hive/notifications': hNotes, '/hive/witnesses': hWitnesses, '/hive/proposals': hProposals, '/hive/bookmarks': hBookmarks })[p] || (() => { throw new Error('Page not found.'); });
+      ({ '/hive/write': hWrite, '/hive/communities': hCommunities, '/hive/notifications': hNotes, '/hive/witnesses': hWitnesses, '/hive/proposals': hProposals, '/hive/bookmarks': hBookmarks, '/hive/search': hSearch })[p] || (() => { throw new Error('Page not found.'); });
     return Promise.resolve().then(page).catch(e => { $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; });
   }
   H.route = hRoute;
