@@ -203,7 +203,7 @@
       ${isComment ? '' : `<h1>${esc(P.title)}</h1>`}<div class="meta"><img class="av" src="https://images.hive.blog/u/${P.author}/avatar/small" alt=""><div><a class="ulink" href="/hive/@${P.author}" data-nav>@${esc(P.author)}</a> <span class="rep">${Math.floor(P.author_reputation || 25)}</span><br><small class="dim">${ago(tdate(P.created))}${P.community_title ? ` in <a href="/hive/c/${P.community}" data-nav>${esc(P.community_title)}</a>` : ''} · ${Math.max(1, Math.round(String(P.body).split(/\s+/).length / 230))} min read${P.json_metadata && P.json_metadata.app ? ` · via ${esc(String(P.json_metadata.app).split('/')[0])}` : ''}</small></div></div>
       <div class="md">${body(P.body)}</div>
       ${tags.length ? `<div class="tags">${tags.slice(0, 10).map(t => `<a href="/hive/trending/${esc(t)}" data-nav>#${esc(t)}</a>`).join('')}</div>` : ''}
-      <div class="pfoot">${vbar(P)}<div class="row"><button class="btn small ghost" id="hbm">${bm ? '🔖 Saved' : '🔖 Save'}</button><button class="btn small ghost" id="hrb">🔁 Reblog</button><button class="btn small ghost" id="hsh">↗ Share</button>${user() === P.author ? `<a class="btn small ghost" href="/hive/write?edit=${P.author}/${P.permlink}" data-nav>✏️ Edit</a>` : ''}</div></div>
+      <div class="pfoot">${vbar(P)}<div class="row"><button class="btn small ghost" id="hbm">${bm ? '🔖 Saved' : '🔖 Save'}</button><button class="btn small ghost" id="hrb">🔁 Reblog</button><button class="btn small ghost" id="hsh">↗ Share</button><button class="btn small ghost" id="hlis">🔊 Listen</button><button class="btn small ghost" id="htr">🌐 Translate</button>${user() === P.author ? `<a class="btn small ghost" href="/hive/write?edit=${P.author}/${P.permlink}" data-nav>✏️ Edit</a>` : ''}</div></div>
     </article>
     <section id="comments" class="card"><h3>${P.children} comment${P.children === 1 ? '' : 's'}</h3><div class="replybox" data-rb="${keyOf(P)}"></div>${tree(keyOf(P), 0)}</section>`);
     bind($('#view'), all);
@@ -217,6 +217,15 @@
     $('#hbm').onclick = () => { const m = JSON.parse(localStorage.getItem('hc_hive_marks') || '[]'), k = keyOf(P), i = m.indexOf(k); if (i >= 0) m.splice(i, 1); else m.unshift(k); localStorage.setItem('hc_hive_marks', JSON.stringify(m.slice(0, 300))); $('#hbm').textContent = i >= 0 ? '🔖 Save' : '🔖 Saved'; };
     $('#hrb').onclick = async () => { if (needLogin()) return; try { await kcall('requestCustomJson', user(), 'follow', 'Posting', JSON.stringify(['reblog', { account: user(), author: P.author, permlink: P.permlink }]), 'Reblog'); toast('Reblogged to your blog'); } catch (e) { toast(e.message); } };
     $('#hsh').onclick = async () => { const u = location.origin + purl(P); try { if (navigator.share) await navigator.share({ title: P.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
+    // Listen: read the post aloud with the browser's own voice (like Ecency's listen button)
+    const say = window.speechSynthesis; if (!say) $('#hlis').remove(); else { say.cancel(); $('#hlis').onclick = () => {
+      if (say.speaking) { say.cancel(); $('#hlis').textContent = '🔊 Listen'; return; }
+      const txt = (P.title ? P.title + '. ' : '') + ($('.article .md').innerText || '').replace(/https?:\/\/\S+/g, '').slice(0, 30000);
+      const parts = txt.match(/[^.!?\n]{1,220}[.!?\n]*/g) || [txt]; $('#hlis').textContent = '⏹ Stop';
+      parts.forEach((t, i) => { const u = new SpeechSynthesisUtterance(t); u.rate = 1; if (i === parts.length - 1) u.onend = () => { const b = $('#hlis'); if (b) b.textContent = '🔊 Listen'; }; say.speak(u); }); };
+      window.addEventListener('popstate', () => say.cancel(), { once: true }); }
+    // Translate: open the post in Google Translate in the reader's language
+    $('#htr').onclick = () => { const tl = (navigator.language || 'en').split('-')[0]; window.open(`https://translate.google.com/translate?sl=auto&tl=${tl}&u=${encodeURIComponent('https://hive.blog/@' + P.author + '/' + P.permlink)}`, '_blank', 'noopener'); };
     if (location.hash === '#comments') setTimeout(() => $('#comments').scrollIntoView(), 50);
   }
 
@@ -226,13 +235,17 @@
     const [P, acc] = await Promise.all([rpc('bridge.get_profile', { account: name, observer: user() || undefined }), rpc('condenser_api.get_accounts', [[name]])]);
     if (!P) throw new Error('No Hive account called @' + name);
     const pr = (P.metadata && P.metadata.profile) || {}, a = acc[0], hp = await vestsToHp(a.vesting_shares);
-    const tabs = [['blog', 'Blog'], ['posts', 'Posts'], ['comments', 'Comments'], ['replies', 'Replies'], ['wallet', 'Wallet']];
+    const tabs = [['blog', 'Blog'], ['posts', 'Posts'], ['comments', 'Comments'], ['replies', 'Replies'], ['payout', 'Payouts'], ['wallet', 'Wallet']];
     const cover = pr.cover_image && /^https:/.test(pr.cover_image) ? `style="background-image:url('https://images.hive.blog/2048x512/${esc(pr.cover_image)}')"` : '';
     frame(`<div class="phead hivecover" ${cover}><div class="pin2"><img class="av big" src="https://images.hive.blog/u/${name}/avatar" alt=""><div><h1>${esc(pr.name || name)} <span class="rep">${Math.floor(P.reputation || 25)}</span></h1><p class="dim">@${name}${pr.location ? ' · ' + esc(pr.location) : ''}</p><p>${esc(pr.about || '')}</p>
         <p class="dim small">${P.stats.followers} followers · ${P.stats.following} following · ${P.post_count} posts · ${fmt3(hp)} HP · joined ${new Date(tdate(P.created)).toLocaleDateString()}</p>${pr.website ? `<a href="${/^https?:/.test(pr.website) ? esc(pr.website) : '#'}" target="_blank" rel="noopener">${esc(pr.website)}</a>` : ''}</div></div>
-        ${user() === name ? '<button class="btn ghost" id="hedit">✏️ Edit profile</button>' : ''}${user() && user() !== name ? `<button class="btn ${P.context && P.context.followed ? 'ghost' : 'go'}" id="hfol">${P.context && P.context.followed ? 'Following ✓' : 'Follow'}</button>` : ''}</div>
+        ${user() === name ? '<button class="btn ghost" id="hedit">✏️ Edit profile</button>' : ''}${user() && user() !== name ? `<button class="btn ${P.context && P.context.followed ? 'ghost' : 'go'}" id="hfol">${P.context && P.context.followed ? 'Following ✓' : 'Follow'}</button><button class="btn ghost" id="hmute">${P.context && P.context.muted ? '🔇 Muted' : 'Mute'}</button>` : ''}</div>
       <div class="sorts">${tabs.map(([k, l]) => `<a href="/hive/@${name}${k === 'blog' ? '' : '/' + k}" data-nav class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div><div id="ptab"><p class="dim pad">Loading…</p></div>`);
     if ($('#hfol')) $('#hfol').onclick = async () => { const f = $('#hfol').textContent === 'Follow'; try { await kcall('requestCustomJson', user(), 'follow', 'Posting', JSON.stringify(['follow', { follower: user(), following: name, what: f ? ['blog'] : [] }]), f ? 'Follow' : 'Unfollow'); $('#hfol').textContent = f ? 'Following ✓' : 'Follow'; $('#hfol').className = 'btn ' + (f ? 'ghost' : 'go'); } catch (e) { toast(e.message); } };
+    // Mute: hides this account's posts and replies for you on Hive front-ends (the 'ignore' follow op)
+    if ($('#hmute')) $('#hmute').onclick = async () => { const m = $('#hmute').textContent === 'Mute';
+      if (m && !confirm(`Mute @${name}? Their posts and replies will be hidden for you on Hive.`)) return;
+      try { await kcall('requestCustomJson', user(), 'follow', 'Posting', JSON.stringify(['follow', { follower: user(), following: name, what: m ? ['ignore'] : [] }]), m ? 'Mute' : 'Unmute'); $('#hmute').textContent = m ? '🔇 Muted' : 'Mute'; if (m && $('#hfol')) { $('#hfol').textContent = 'Follow'; $('#hfol').className = 'btn go'; } toast(m ? `@${name} muted` : `@${name} unmuted`); } catch (e) { toast(e.message); } };
     if ($('#hedit')) $('#hedit').onclick = () => editProfile(name, a);
     if (tab === 'wallet') return hWallet(name, a);
     const list = await rpc('bridge.get_account_posts', { sort: tab, account: name, limit: 20, observer: user() || undefined });
@@ -424,7 +437,7 @@
       (m = p.match(/^\/hive\/(trending|hot|created|payout|promoted)(?:\/([a-z0-9-]+))?$/)) ? () => hFeed(m[1], m[2] || '') :
       p === '/hive/feed' ? () => user() ? hFeed('feed') : login() :
       (m = p.match(/^\/hive\/c\/(hive-\d+)(?:\/(trending|hot|created|payout))?$/)) ? () => hFeed(m[2] || 'trending', '', m[1]) :
-      (m = p.match(/^\/hive\/@([a-z0-9.-]+)\/(posts|comments|replies|wallet)$/)) ? () => hProfile(m[1], m[2]) :
+      (m = p.match(/^\/hive\/@([a-z0-9.-]+)\/(posts|comments|replies|payout|wallet)$/)) ? () => hProfile(m[1], m[2]) :
       (m = p.match(/^\/hive\/@([a-z0-9.-]+)\/([\w-]+)$/)) ? () => hPost(m[1], m[2]) :
       (m = p.match(/^\/hive\/[\w-]+\/@([a-z0-9.-]+)\/([\w-]+)$/)) ? () => hPost(m[1], m[2]) : // hive.blog style /category/@author/permlink links
       (m = p.match(/^\/hive\/@([a-z0-9.-]+)$/)) ? () => hProfile(m[1]) :
