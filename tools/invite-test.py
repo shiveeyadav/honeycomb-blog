@@ -1,3 +1,4 @@
+# Server: DATA_DIR=/tmp/hc PORT=3955 SEED_DEMO=1 HIVE_API=http://localhost:4998 HIVE_BENEFICIARY=honeycomb-app node server.js, plus node tools/hive-mock-node.js
 from playwright.sync_api import sync_playwright
 import json
 U='http://localhost:3955'
