@@ -1,3 +1,4 @@
+# OLD: written when the home page was the sandbox feed. Replaced by hive-test.py, new-features-test.py and round3-test.py.
 # python3 tools/ui-test.py  (server on :3956 with SEED_DEMO=1)
 from playwright.sync_api import sync_playwright
 import time
